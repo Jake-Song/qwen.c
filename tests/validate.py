@@ -1,4 +1,5 @@
 """Check teacher-forced logits and cached generation under different batch schedules."""
+
 import argparse
 import json
 from pathlib import Path
@@ -15,12 +16,33 @@ def logsoftmax(x):
 
 def check_sampling(binary, model, cases):
     def generate(slots, order, seed):
-        batch = [dict(id=i, input_ids=cases[i]["prompt_token_ids"], max_new_tokens=3,
-                      temperature=0.7, seed=seed) for i in order]
-        cmd = [binary, "--model", str(model), "--max-seqs", str(slots),
-               "--max-batch-tokens", "5", "--ignore-eos"]
-        proc = subprocess.run(cmd, input="".join(json.dumps(r) + "\n" for r in batch),
-                              stdout=subprocess.PIPE, text=True, check=True)
+        batch = [
+            dict(
+                id=i,
+                input_ids=cases[i]["prompt_token_ids"],
+                max_new_tokens=3,
+                temperature=0.7,
+                seed=seed,
+            )
+            for i in order
+        ]
+        cmd = [
+            binary,
+            "--model",
+            str(model),
+            "--max-seqs",
+            str(slots),
+            "--max-batch-tokens",
+            "5",
+            "--ignore-eos",
+        ]
+        proc = subprocess.run(
+            cmd,
+            input="".join(json.dumps(r) + "\n" for r in batch),
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
         return {r["id"]: r["output_ids"] for r in map(json.loads, proc.stdout.splitlines())}
 
     ids = list(range(len(cases)))
@@ -39,13 +61,36 @@ def check_decode80_dispatch(binary, model, root):
     outputs = []
     for tile, extra in ((16, []), (8, []), (16, ["--moe-exact-tiles"])):
         metrics = root / f"decode80-{tile}{'-exact' if extra else ''}.json"
-        cmd = [binary, "--model", str(model), "--max-seqs", "80", "--max-batch-tokens", "80",
-               "--max-context", "8", "--ignore-eos", "--moe-decode-tile", str(tile), "--metrics", str(metrics), *extra]
+        cmd = [
+            binary,
+            "--model",
+            str(model),
+            "--max-seqs",
+            "80",
+            "--max-batch-tokens",
+            "80",
+            "--max-context",
+            "8",
+            "--ignore-eos",
+            "--moe-decode-tile",
+            str(tile),
+            "--metrics",
+            str(metrics),
+            *extra,
+        ]
         proc = subprocess.run(cmd, input=data, text=True, stdout=subprocess.PIPE, check=True)
         trial = json.loads(metrics.read_text())["trials"][0]
-        if trial["steps"] != 3 or trial["decode80_steps"] != 1 or trial["decode_batch_histogram"] != {"79": 1, "80": 1}:
-            raise AssertionError("Misclassified a mixed or single-token prefill batch as pure decode")
-        outputs.append({r["id"]: r["output_ids"] for r in map(json.loads, proc.stdout.splitlines())})
+        if (
+            trial["steps"] != 3
+            or trial["decode80_steps"] != 1
+            or trial["decode_batch_histogram"] != {"79": 1, "80": 1}
+        ):
+            raise AssertionError(
+                "Misclassified a mixed or single-token prefill batch as pure decode"
+            )
+        outputs.append(
+            {r["id"]: r["output_ids"] for r in map(json.loads, proc.stdout.splitlines())}
+        )
     if any(o != outputs[0] for o in outputs) or [len(outputs[0][i]) for i in range(81)] != limits:
         raise AssertionError("Unexpected output with a tightly sized MoE tile workspace")
 
@@ -56,7 +101,11 @@ def main():
     p.add_argument("--reference", required=True, type=Path)
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--binary", default="./qwen35")
-    p.add_argument("--test-generation", action="store_true", help="check both stop IDs and seeded sampling on the tiny fixture")
+    p.add_argument(
+        "--test-generation",
+        action="store_true",
+        help="check both stop IDs and seeded sampling on the tiny fixture",
+    )
     args = p.parse_args()
     cases = json.loads((args.reference / "cases.json").read_text())["cases"]
     vocab = json.loads((args.model / "config.json").read_text())["text_config"]["vocab_size"]
@@ -64,18 +113,38 @@ def main():
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        for label, slots, order in [("singleton", 1, list(range(len(cases)))),
-                                    ("mixed", 2, list(range(len(cases)))),
-                                    ("reordered", 2, list(reversed(range(len(cases)))))]:
+        for label, slots, order in [
+            ("singleton", 1, list(range(len(cases)))),
+            ("mixed", 2, list(range(len(cases)))),
+            ("reordered", 2, list(reversed(range(len(cases))))),
+        ]:
             requests = []
             for i in order:
                 case = cases[i]
                 forced = case["reference_token_ids"]
-                requests.append(dict(id=i, input_ids=case["prompt_token_ids"], max_new_tokens=len(forced), teacher_ids=forced))
+                requests.append(
+                    dict(
+                        id=i,
+                        input_ids=case["prompt_token_ids"],
+                        max_new_tokens=len(forced),
+                        teacher_ids=forced,
+                    )
+                )
             dump = tmp / label
-            cmd = [args.binary, "--model", str(args.model), "--max-seqs", str(slots), "--max-batch-tokens",
-                   str(min(128, max(5, maximum // 2))), "--max-context", str(maximum + 12),
-                   "--dump-logits", str(dump), "--ignore-eos"]
+            cmd = [
+                args.binary,
+                "--model",
+                str(args.model),
+                "--max-seqs",
+                str(slots),
+                "--max-batch-tokens",
+                str(min(128, max(5, maximum // 2))),
+                "--max-context",
+                str(maximum + 12),
+                "--dump-logits",
+                str(dump),
+                "--ignore-eos",
+            ]
             data = "".join(json.dumps(r) + "\n" for r in requests)
             proc = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, text=True, check=True)
             results = {r["id"]: r for r in map(json.loads, proc.stdout.splitlines())}
@@ -90,9 +159,21 @@ def main():
                     raise ValueError("Nonfinite candidate distribution")
                 for pos, token in enumerate(cases[i]["reference_token_ids"]):
                     sampled = results[i]["output_ids"][pos]
-                    if sampled != int(actual[pos].argmax()) or results[i]["finish_reason"] != "length":
+                    if (
+                        sampled != int(actual[pos].argmax())
+                        or results[i]["finish_reason"] != "length"
+                    ):
                         raise AssertionError("Inconsistent greedy sampling or stop reason")
-                    rows.append(dict(run=label, case=i, position=pos, expected=token, actual=sampled, kl=float(kl[pos])))
+                    rows.append(
+                        dict(
+                            run=label,
+                            case=i,
+                            position=pos,
+                            expected=token,
+                            actual=sampled,
+                            kl=float(kl[pos]),
+                        )
+                    )
         if args.test_generation:
             model = tmp / "eos-model"
             model.mkdir()
@@ -103,22 +184,42 @@ def main():
             if len(set(stops)) != 2:
                 raise AssertionError("EOS test requires two distinct first tokens")
             (model / "generation_config.json").write_text(json.dumps({"eos_token_id": stops}))
-            batch = [dict(id=i, input_ids=c["prompt_token_ids"], max_new_tokens=4) for i, c in enumerate(cases[:2])]
+            batch = [
+                dict(id=i, input_ids=c["prompt_token_ids"], max_new_tokens=4)
+                for i, c in enumerate(cases[:2])
+            ]
             batch.append(dict(id=2, input_ids=[1], max_new_tokens=0))
             cmd = [args.binary, "--model", str(model), "--max-seqs", "1", "--max-batch-tokens", "5"]
-            proc = subprocess.run(cmd, input="".join(json.dumps(r) + "\n" for r in batch),
-                                  stdout=subprocess.PIPE, text=True, check=True)
-            result = {r["id"]: (r["output_ids"], r["finish_reason"]) for r in map(json.loads, proc.stdout.splitlines())}
+            proc = subprocess.run(
+                cmd,
+                input="".join(json.dumps(r) + "\n" for r in batch),
+                stdout=subprocess.PIPE,
+                text=True,
+                check=True,
+            )
+            result = {
+                r["id"]: (r["output_ids"], r["finish_reason"])
+                for r in map(json.loads, proc.stdout.splitlines())
+            }
             if result != {0: ([stops[0]], "eos"), 1: ([stops[1]], "eos"), 2: ([], "length")}:
                 raise AssertionError(f"Unexpected EOS results: {result}")
             check_sampling(args.binary, args.model, cases)
             check_decode80_dispatch(args.binary, args.model, tmp)
-    report = dict(positions=len(rows), matches=sum(r["actual"] == r["expected"] for r in rows),
-                  max_kl=max(r["kl"] for r in rows), rows=rows)
+    report = dict(
+        positions=len(rows),
+        matches=sum(r["actual"] == r["expected"] for r in rows),
+        max_kl=max(r["kl"] for r in rows),
+        rows=rows,
+    )
     report["passed"] = report["matches"] == len(rows) and report["max_kl"] <= 0.05
     if args.test_generation:
-        report["generation_checks"] = ["both_eos_ids", "zero_output_length", "slot_reuse", "per_request_seed",
-                                       "decode80_mixed_and_tight_workspace"]
+        report["generation_checks"] = [
+            "both_eos_ids",
+            "zero_output_length",
+            "slot_reuse",
+            "per_request_seed",
+            "decode80_mixed_and_tight_workspace",
+        ]
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print({k: v for k, v in report.items() if k != "rows"})
     if not report["passed"]:
