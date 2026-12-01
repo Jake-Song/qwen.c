@@ -1,0 +1,5 @@
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 13936 KV pages
+Trial 1: 133966 tokens in 168.764698113 s (793.8034523683395 tok/s)
+Trial 2: 133966 tokens in 164.197853799 s (815.8815532631272 tok/s)
+Trial 3: 133966 tokens in 162.545057008 s (824.1776309039443 tok/s)
+815.88 output tokens/s
