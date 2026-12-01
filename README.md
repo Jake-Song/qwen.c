@@ -49,6 +49,8 @@ printf '%s\n' '{"id":"sky","prompt":"하늘은 왜 파란가요?","max_new_token
 | `--max-context` | 4096 | 요청당 프롬프트와 최대 출력 길이의 합계 상한 |
 | `--memory-fraction` | 0.94 | 가중치와 작업 버퍼를 할당한 뒤 상태 슬롯과 KV 페이지 용량을 정할 때 적용하는 GPU 메모리 예산 |
 | `--moe-decode-tile` | 16 | 정확히 80개 요청으로 구성한 순수 디코드 스텝의 전문가 행렬곱 타일 행 수. 8 또는 16을 지정 |
+| `--moe-exact-tiles` | 꺼짐 | 층마다 실제 전문가 타일 수를 호스트로 읽어 그 수만큼만 행렬곱을 실행. 기본 경로는 최악의 경우 타일 수로 실행 |
+| `--profile-phases` | 꺼짐 | 모든 스텝에서 층별 어텐션·DeltaNet·MoE의 CUDA 이벤트 시간과 호스트 커널 투입 시간을 기록. `--metrics`가 필요 |
 
 일반 투영과 LM 헤드는 `cublasGemmEx`, 라우팅된 전문가의 두 투영은 `cublasGemmBatchedEx`를 사용합니다. Paged attention, DeltaNet 상태 갱신, 라우팅, SwiGLU, 전문가 합산과 샘플링은 직접 작성한 CUDA 커널입니다. [호출별 연산과 퓨전 내역](worklog.md#라이브러리-커널과-퓨전)
 
@@ -70,6 +72,8 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 35B 검증에서는 동일한 토큰 이력으로 공식 HF 모델과 CUDA 실행기의 전체 어휘 로짓을 구해 `KL(HF ‖ CUDA)`를 계산합니다. 단일 요청, 혼합 배치, 순서 변경 배치에서 검사한 45건의 평균은 **0.002156**, 최대는 **0.016307**이었습니다. 벤치마크는 길이가 다른 요청 256개를 동시에 제출하고 워밍업 후 세 번 측정합니다. 매회 입력 142,827토큰과 요청별 출력 길이의 합계 133,966토큰을 검증합니다. [위치별 검증값과 전체 측정 결과](benchmarks/a100-bf16.json)
 
 `tools/benchmark.py`에 `--moe-decode-tile 8` 또는 `16`을 주면 같은 워크로드에서 타일 크기를 비교할 수 있습니다. `--profile-moe`를 추가하면 한 회차에서 80요청 순수 디코드의 1번째, 64번째, 513번째 스텝을 골라 각 층의 같은 입력과 라우팅으로 두 타일을 재실행합니다. 결과 JSON에 전문가별 토큰 수와 패킹, gate/up 행렬곱, SwiGLU, down 행렬곱의 CUDA 이벤트 시간(ms)이 실행 순서대로 기록됩니다. [실측과 이론적 하한](benchmarks/a100-bf16-performance.md)
+
+모든 측정 JSON의 회차마다 `step_kinds`에 스텝 유형별(80요청 순수 디코드, 그 밖의 순수 디코드, 혼합, 프리필만) 횟수와 시간이, `step_trace`에 스텝별 디코드·프리필 행 수와 경과 시간이 들어갑니다. `tools/benchmark.py --profile-phases`는 한 회차를 실행해 각 유형의 시간을 층 종류별 GPU 시간으로 나누어 출력합니다. `--moe-exact-tiles`를 주면 실제 타일 수만 실행하는 경로를 같은 워크로드로 측정합니다. [스텝 유형별 측정](benchmarks/a100-bf16-performance.md#스텝-유형별-시간과-실제-타일-수-실행)
 
 ## 로그 확인
 

@@ -2,6 +2,7 @@
 #include <cublas_v2.h>
 #include <nvtx3/nvToolsExt.h>
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstring>
 #include <fstream>
@@ -151,11 +152,17 @@ struct Engine::Impl {
     Device<float2> gates;
     Device<void*> pointers;
     Device<Winner> winners;
+    // With exact tiles, the host reads the routed tile count before each expert GEMM.
+    bool exact_tiles;
+    int* host_tiles=nullptr;
+    // Start, after embedding, after each layer's mixer and MoE, after the head.
+    std::unique_ptr<Event[]> phase_events;
 
-    Impl(const Checkpoint& model,int seqs,int max_tokens,int limit,double memory_fraction,int decode_tile)
+    Impl(const Checkpoint& model,int seqs,int max_tokens,int limit,double memory_fraction,int decode_tile,
+         bool exact_tiles)
         : c(model.c),max_rows(max_tokens),max_seqs(std::min(seqs,max_tokens)),
           page_stride(ceildiv(limit,page_size)),ff_pitch(ceildiv(c.experts+2*c.shared+1,8)*8),
-          decode_tile(decode_tile) {
+          decode_tile(decode_tile),exact_tiles(exact_tiles) {
         if (decode_tile!=8 && decode_tile!=16) throw std::runtime_error("decode tile must be 8 or 16");
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu,0));
@@ -217,6 +224,7 @@ struct Engine::Impl {
         logits.allocate(size_t(max_seqs)*c.vocab);
         winners.allocate(size_t(max_seqs)*ceildiv(c.vocab,sample_tile)); sampled.allocate(max_seqs);
         page_table.allocate(size_t(max_seqs)*page_stride);
+        CUDA(cudaMallocHost(&host_tiles,sizeof(int)));
         size_t free,total;
         CUDA(cudaMemGetInfo(&free,&total));
         size_t reserve=size_t((1.0-memory_fraction)*total);
@@ -239,8 +247,10 @@ struct Engine::Impl {
             }
         }
         std::cerr<<"Loaded "<<model.tensors.size()<<" tensors on "<<gpu.name<<", "
-                 <<max_seqs<<" request slots, "<<page_count<<" KV pages\n";
+                 <<max_seqs<<" request slots, "<<page_count<<" KV pages"
+                 <<(exact_tiles?", exact MoE tiles":"")<<"\n";
     }
+    ~Impl() { if (host_tiles) cudaFreeHost(host_tiles); }
 
     void delta(Layer& l,int n,int ns) {
         int pitch=c.channels()+c.vwidth()+2*c.value_heads;
@@ -275,9 +285,16 @@ struct Engine::Impl {
     }
     template<int tile_rows,bool timed=false>
     void routed_experts(Layer& l,int n,int* positions,ExpertEvents* events=nullptr) {
-        const int tiles=tile_bound(n,c.top,c.experts,tile_rows);
+        const int bound=tile_bound(n,c.top,c.experts,tile_rows);
+        int tiles=bound;
         if constexpr (timed) (*events)[0].record();
         tile_offsets<tile_rows><<<1,1>>>(counts.p,offsets.p,c.experts);
+        if (exact_tiles) {
+            // Launch only the tiles that hold routed rows instead of the worst-case bound.
+            CUDA(cudaMemcpy(host_tiles,offsets.p+c.experts,sizeof(int),cudaMemcpyDeviceToHost));
+            tiles=*host_tiles;
+            if (tiles<1 || tiles>bound) throw std::logic_error("routed tile count outside its bound");
+        }
         permute<tile_rows><<<n*c.top,128>>>(normed.p,packed.p,expert.p,positions,offsets.p,c.top,c.hidden);
         expert_pointers<tile_rows><<<ceildiv(tiles,128),128>>>(pointers.p,tiles,offsets.p,c.experts,
             packed.p,gateup.p,activated.p,l.expert_up.p,l.expert_down.p,c.hidden,c.intermediate);
@@ -334,8 +351,9 @@ struct Engine::Impl {
     }
 };
 
-Engine::Engine(const Checkpoint& model,int seqs,int max_rows,int limit,double fraction,int decode_tile)
-    : impl(std::make_unique<Impl>(model,seqs,max_rows,limit,fraction,decode_tile)),
+Engine::Engine(const Checkpoint& model,int seqs,int max_rows,int limit,double fraction,int decode_tile,
+               bool exact_tiles)
+    : impl(std::make_unique<Impl>(model,seqs,max_rows,limit,fraction,decode_tile,exact_tiles)),
       slots(impl->max_seqs),pages(impl->page_count) {}
 Engine::~Engine()=default;
 size_t Engine::used_memory() const {
@@ -346,7 +364,7 @@ void Engine::map_pages(int slot,const std::vector<int>& pages) {
                     pages.size()*sizeof(int),cudaMemcpyHostToDevice));
 }
 std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump,std::vector<MoeLayerProfile>* profile,
-                              bool eight_first) {
+                              bool eight_first,StepPhases* phases) {
     auto& e=*impl;
     auto& c=e.c;
     int n=b.rows.size(),ns=b.segments.size(),outputs=b.samples.size();
@@ -358,12 +376,23 @@ std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump,std::vecto
     e.rows.upload(b.rows.data(),n);
     e.segments.upload(b.segments.data(),ns);
     e.samples.upload(b.samples.data(),outputs);
+    const size_t layer_count=e.layers.size();
+    Event* marks=nullptr;
+    std::chrono::steady_clock::time_point issue_start,issue_end;
+    if (phases) {
+        if (!e.phase_events) e.phase_events=std::make_unique<Event[]>(3+2*layer_count);
+        marks=e.phase_events.get();
+        marks[0].record();
+        issue_start=std::chrono::steady_clock::now();
+    }
     embed<<<n,256>>>(e.rows.p,e.embedding.p,e.x.p,c.hidden);
-    for (size_t i=0;i<e.layers.size();++i) {
+    if (marks) marks[1].record();
+    for (size_t i=0;i<layer_count;++i) {
         auto& l=e.layers[i];
         norm<<<n,256>>>(e.x.p,l.input_norm.p,e.normed.p,c.hidden,c.eps);
         if (c.full[i]) e.full_attention(l,n); else e.delta(l,n,ns);
         residual<<<ceildiv(n*c.hidden,256),256>>>(e.x.p,e.branch.p,n*c.hidden);
+        if (marks) marks[2+2*i].record();
         norm<<<n,256>>>(e.x.p,l.post_norm.p,e.normed.p,c.hidden,c.eps);
         if (profile) e.profile_moe(l,n,narrow,eight_first!=(i%2!=0),(*profile)[i]);
         else {
@@ -371,6 +400,7 @@ std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump,std::vecto
             e.selected_experts(l,n,narrow);
             e.finish_moe(l,n);
         }
+        if (marks) marks[3+2*i].record();
     }
     std::vector<int> result(outputs);
     if (outputs) {
@@ -379,6 +409,12 @@ std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump,std::vecto
         int tiles=ceildiv(c.vocab,sample_tile);
         sample_tiles<<<dim3(tiles,outputs),256>>>(e.logits.p,e.samples.p,e.winners.p,c.vocab);
         sample_final<<<outputs,256>>>(e.winners.p,e.sampled.p,tiles);
+    }
+    if (marks) {
+        marks[2+2*layer_count].record();
+        issue_end=std::chrono::steady_clock::now();
+    }
+    if (outputs) {
         CUDA(cudaMemcpy(result.data(),e.sampled.p,outputs*sizeof(int),cudaMemcpyDeviceToHost));
         if (dump) {
             size_t count=size_t(outputs)*c.vocab;
@@ -391,5 +427,16 @@ std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump,std::vecto
         CUDA(cudaDeviceSynchronize());
     }
     CUDA(cudaGetLastError());
+    if (marks) {
+        *phases={};
+        phases->embed_ms=marks[0].until(marks[1]);
+        for (size_t i=0;i<layer_count;++i) {
+            float mixer=marks[1+2*i].until(marks[2+2*i]),moe=marks[2+2*i].until(marks[3+2*i]);
+            (c.full[i] ? phases->attention_ms : phases->delta_ms)+=mixer;
+            (c.full[i] ? phases->moe_full_ms : phases->moe_delta_ms)+=moe;
+        }
+        phases->head_ms=marks[1+2*layer_count].until(marks[2+2*layer_count]);
+        phases->enqueue_ms=std::chrono::duration<float,std::milli>(issue_end-issue_start).count();
+    }
     return result;
 }

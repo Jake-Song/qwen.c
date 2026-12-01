@@ -1,6 +1,7 @@
 #include "engine.hpp"
 #include "json.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -19,7 +20,7 @@ struct Options {
     double fraction=.94;
     float temperature=0;
     uint64_t seed=0;
-    bool inspect=false,ignore_eos=false,warmup=false,profile_moe=false;
+    bool inspect=false,ignore_eos=false,warmup=false,profile_moe=false,exact_tiles=false,profile_phases=false;
 };
 
 static int positive(const std::string& v,int maximum) {
@@ -55,6 +56,8 @@ static Options options(int argc,char** argv) {
             if (o.decode_tile!=8 && o.decode_tile!=16) throw std::runtime_error("decode tile must be 8 or 16");
         }
         else if (flag=="--profile-moe") o.profile_moe=true;
+        else if (flag=="--moe-exact-tiles") o.exact_tiles=true;
+        else if (flag=="--profile-phases") o.profile_phases=true;
         else if (flag=="--memory-fraction") o.fraction=number(value());
         else if (flag=="--temperature") o.temperature=number(value());
         else if (flag=="--seed") { std::string s=value(); size_t end=0; o.seed=std::stoull(s,&end);
@@ -66,7 +69,7 @@ static Options options(int argc,char** argv) {
             std::cout<<"qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                 "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                 "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
-                "       [--moe-decode-tile 8|16] [--profile-moe]\n";
+                "       [--moe-decode-tile 8|16] [--moe-exact-tiles] [--profile-moe] [--profile-phases]\n";
             std::exit(0);
         } else throw std::runtime_error("unknown option "+flag);
     }
@@ -74,6 +77,8 @@ static Options options(int argc,char** argv) {
         throw std::runtime_error("supply --model DIR, a positive memory fraction <= 1 and a finite nonnegative temperature");
     if (o.profile_moe && (o.metrics.empty() || o.repeat!=1))
         throw std::runtime_error("--profile-moe requires --metrics FILE and one diagnostic trial");
+    if (o.profile_phases && (o.metrics.empty() || o.profile_moe))
+        throw std::runtime_error("--profile-phases requires --metrics FILE and excludes --profile-moe");
     return o;
 }
 
@@ -146,6 +151,20 @@ static json percentiles(std::vector<double>& x) {
     };
     return {{"p50",q(.5)},{"p95",q(.95)}};
 }
+// Pure decode with every slot full, other pure decode, decode plus prompt chunks, prompt chunks only.
+constexpr std::array<const char*,4> step_kinds={"decode80","decode","mixed","prefill"};
+static int step_kind(const Batch& b) {
+    if (b.is_decode80()) return 0;
+    if (b.decode_rows==int(b.rows.size())) return 1;
+    return b.decode_rows ? 2 : 3;
+}
+struct KindStats {
+    std::vector<double> ms;
+    long long decode_rows=0,prefill_rows=0;
+    StepPhases gpu;
+    double gpu_total_ms=0;
+    std::vector<double> enqueue_ms,enqueue_share;
+};
 static json run(Engine& engine,const Config& c,const Options& o,const std::vector<Request>& req,
                 bool emit,bool dump_logits) {
     std::vector<State> st(req.size());
@@ -155,6 +174,8 @@ static json run(Engine& engine,const Config& c,const Options& o,const std::vecto
     size_t next=0,inputs=0,outputs=0,peak=engine.used_memory();
     int steps=0,max_active=0;
     std::vector<double> ttft,itl,decode80_ms;
+    std::array<KindStats,step_kinds.size()> kinds;
+    json trace=json::array();
     json moe_samples=json::array();
     std::map<int,int> decode_sizes;
     auto result=[&](int i,const char* reason) {
@@ -218,10 +239,34 @@ static json run(Engine& engine,const Config& c,const Options& o,const std::vecto
             (sample_number==1 || sample_number==64 || sample_number==513);
         std::vector<MoeLayerProfile> layer_profile;
         std::vector<float> logits;
-        const double step_start=decode80 ? elapsed() : 0;
-        auto ids=engine.step(b,dump_logits?&logits:nullptr,profile?&layer_profile:nullptr,moe_samples.size()%2==0);
+        StepPhases phases;
+        const double step_start=elapsed();
+        auto ids=engine.step(b,dump_logits?&logits:nullptr,profile?&layer_profile:nullptr,moe_samples.size()%2==0,
+                             o.profile_phases?&phases:nullptr);
         double now=elapsed();
-        if (decode80) decode80_ms.push_back((now-step_start)*1000);
+        const double step_ms=(now-step_start)*1000;
+        if (decode80) decode80_ms.push_back(step_ms);
+        {
+            const int prefill_rows=int(b.rows.size())-decoding;
+            auto& k=kinds[step_kind(b)];
+            k.ms.push_back(step_ms);
+            k.decode_rows+=decoding; k.prefill_rows+=prefill_rows;
+            json entry={decoding,prefill_rows,int(b.segments.size()),step_ms};
+            if (o.profile_phases) {
+                const float parts[]={phases.embed_ms,phases.attention_ms,phases.delta_ms,
+                                     phases.moe_full_ms,phases.moe_delta_ms,phases.head_ms};
+                float* sums[]={&k.gpu.embed_ms,&k.gpu.attention_ms,&k.gpu.delta_ms,
+                               &k.gpu.moe_full_ms,&k.gpu.moe_delta_ms,&k.gpu.head_ms};
+                float total=0;
+                for (size_t j=0;j<std::size(parts);++j) { *sums[j]+=parts[j]; total+=parts[j]; entry.push_back(parts[j]); }
+                k.gpu_total_ms+=total;
+                k.gpu.enqueue_ms+=phases.enqueue_ms;
+                k.enqueue_ms.push_back(phases.enqueue_ms);
+                if (total>0) k.enqueue_share.push_back(phases.enqueue_ms/total);
+                entry.push_back(phases.enqueue_ms);
+            }
+            trace.push_back(std::move(entry));
+        }
         if (profile) {
             json layers=json::array();
             for (const auto& layer:layer_profile)
@@ -264,6 +309,31 @@ static json run(Engine& engine,const Config& c,const Options& o,const std::vecto
             {"peak_vram_mib",double(peak)/(1<<20)},{"decode80_steps",decode80_ms.size()},
             {"decode80_seconds",std::accumulate(decode80_ms.begin(),decode80_ms.end(),0.0)/1000},
             {"decode80_ms",percentiles(decode80_ms)}};
+    json by_kind=json::object();
+    for (size_t i=0;i<kinds.size();++i) {
+        auto& k=kinds[i];
+        json entry={{"steps",k.ms.size()},{"seconds",std::accumulate(k.ms.begin(),k.ms.end(),0.0)/1000},
+                    {"decode_rows",k.decode_rows},{"prefill_rows",k.prefill_rows},{"ms",percentiles(k.ms)}};
+        if (o.profile_phases)
+            entry["gpu_seconds"]={{"embed",k.gpu.embed_ms/1000},{"full_attention",k.gpu.attention_ms/1000},
+                {"delta_net",k.gpu.delta_ms/1000},{"moe_after_full_attention",k.gpu.moe_full_ms/1000},
+                {"moe_after_delta_net",k.gpu.moe_delta_ms/1000},{"head_and_sampling",k.gpu.head_ms/1000},
+                {"total",k.gpu_total_ms/1000}};
+        if (o.profile_phases) {
+            // Upper bound on GPU idle time waiting for launches, valid without per-layer host syncs.
+            entry["host_enqueue_seconds"]=k.gpu.enqueue_ms/1000;
+            entry["host_enqueue_ms"]=percentiles(k.enqueue_ms);
+            entry["host_enqueue_to_gpu_ratio"]=percentiles(k.enqueue_share);
+        }
+        by_kind[step_kinds[i]]=std::move(entry);
+    }
+    record["step_kinds"]=std::move(by_kind);
+    json columns={"decode_rows","prefill_rows","segments","wall_ms"};
+    if (o.profile_phases)
+        for (const char* name:{"embed_ms","full_attention_ms","delta_net_ms","moe_after_full_attention_ms",
+                               "moe_after_delta_net_ms","head_and_sampling_ms","host_enqueue_ms"}) columns.push_back(name);
+    record["step_trace_columns"]=std::move(columns);
+    record["step_trace"]=std::move(trace);
     if (o.profile_moe && emit) record["moe_profile"]=std::move(moe_samples);
     return record;
 }
@@ -286,7 +356,7 @@ int main(int argc,char** argv) {
         auto requests=read_requests(file.is_open()?file:std::cin,o,model.c);
         if (requests.empty()) return 0;
         int seqs=std::min<size_t>(o.seqs,requests.size());
-        Engine engine(model,seqs,o.rows,o.context,o.fraction,o.decode_tile);
+        Engine engine(model,seqs,o.rows,o.context,o.fraction,o.decode_tile,o.exact_tiles);
         if (!o.dump.empty()) fs::create_directories(o.dump);
         if (o.warmup) {
             std::vector<Request> warm;
@@ -303,7 +373,8 @@ int main(int argc,char** argv) {
         }
         json metrics={{"slots",engine.slots},{"kv_pages",engine.pages},{"page_size",page_size},
                       {"max_batch_tokens",o.rows},{"context",o.context},{"requests",requests.size()},
-                      {"moe_decode80_tile_rows",o.decode_tile},{"profile_moe",o.profile_moe},{"trials",json::array()}};
+                      {"moe_decode80_tile_rows",o.decode_tile},{"moe_exact_tiles",o.exact_tiles},
+                      {"profile_moe",o.profile_moe},{"profile_phases",o.profile_phases},{"trials",json::array()}};
         for (int trial=0;trial<o.repeat;++trial) {
             bool last=trial+1==o.repeat;
             auto record=run(engine,model.c,o,requests,last,last && !o.dump.empty());

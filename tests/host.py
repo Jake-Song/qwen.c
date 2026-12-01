@@ -25,6 +25,10 @@ def main():
     run(args.model, "--moe-decode-tile", "8", "--inspect")
     run(args.model, "--moe-decode-tile", "12", error="decode tile must be 8 or 16")
     run(args.model, "--profile-moe", error="requires --metrics FILE and one diagnostic trial")
+    run(args.model, "--moe-exact-tiles", "--inspect")
+    run(args.model, "--profile-phases", error="requires --metrics FILE and excludes --profile-moe")
+    run(args.model, "--profile-phases", "--profile-moe", "--metrics", "/dev/null",
+        error="requires --metrics FILE and excludes --profile-moe")
     run(args.model, data="")
     request = {"id": "a", "input_ids": [2], "max_new_tokens": 3}
     run(args.model, data=(json.dumps(request) + "\n") * 2, error="duplicate id")

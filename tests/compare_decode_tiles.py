@@ -1,4 +1,4 @@
-"""Compare full-vocabulary logits for the 80-request MoE decode path on fixed histories."""
+"""Compare full-vocabulary logits of MoE tile variants (16, 8, exact 16) on fixed 80-request histories."""
 import argparse
 import json
 from pathlib import Path
@@ -47,32 +47,37 @@ def main():
         forced.append(ids[16:])
     data = "".join(json.dumps(dict(id=i, input_ids=p, max_new_tokens=steps, teacher_ids=t)) + "\n"
                    for i, (p, t) in enumerate(zip(prompts, forced)))
-    pair = {"prefill": [], "decode80": []}
-    hf = {16: [], 8: []}
+    variants = {"16": ["--moe-decode-tile", "16"], "8": ["--moe-decode-tile", "8"],
+                "16-exact": ["--moe-decode-tile", "16", "--moe-exact-tiles"]}
+    pairs = {("16", "8"): "tile16_to_tile8", ("16", "16-exact"): "tile16_to_exact16"}
+    pair = {name: {"prefill": [], "decode80": []} for name in pairs.values()}
+    hf = {name: [] for name in variants}
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
-        for tile in (16, 8):
-            trial_file = root / f"metrics-{tile}.json"
+        for name, flags in variants.items():
+            trial_file = root / f"metrics-{name}.json"
             cmd = [args.binary, "--model", str(args.model), "--max-seqs", "80", "--max-batch-tokens", "2048",
-                   "--max-context", str(max(map(len, prompts)) + steps), "--moe-decode-tile", str(tile),
-                   "--ignore-eos", "--dump-logits", str(root / str(tile)), "--metrics", str(trial_file)]
+                   "--max-context", str(max(map(len, prompts)) + steps), *flags,
+                   "--ignore-eos", "--dump-logits", str(root / name), "--metrics", str(trial_file)]
             subprocess.run(cmd, input=data, text=True, stdout=subprocess.DEVNULL, check=True)
             trial = json.loads(trial_file.read_text())["trials"][0]
             if trial["steps"] != steps or trial["decode80_steps"] != steps - 1 or trial["output_tokens"] != 80 * steps:
                 raise AssertionError("Expected one prefill followed by full 80-request decode steps")
         for i in range(80):
-            logits = {tile: np.fromfile(root / str(tile) / f"{i}.f32", dtype="<f4").reshape(steps, vocab)
-                      for tile in (16, 8)}
-            comparison = summarize(logits[16], logits[8])
-            pair["prefill"].append(comparison[0])
-            pair["decode80"].extend(comparison[1:])
+            logits = {name: np.fromfile(root / name / f"{i}.f32", dtype="<f4").reshape(steps, vocab)
+                      for name in variants}
+            for (a, b), key in pairs.items():
+                comparison = summarize(logits[a], logits[b])
+                pair[key]["prefill"].append(comparison[0])
+                pair[key]["decode80"].extend(comparison[1:])
             if i < len(cases):
                 ref = np.fromfile(args.reference / f"{i}.f32", dtype="<f4", count=steps*vocab).reshape(steps, vocab)
-                for tile in (16, 8):
-                    hf[tile].extend(summarize(ref, logits[tile])[1:])
-    report = dict(tile16_to_tile8={name: metrics(rows) for name, rows in pair.items()},
-                  hf_to_decode80={str(tile): metrics(rows) for tile, rows in hf.items()})
-    groups = [*report["tile16_to_tile8"].values(), *report["hf_to_decode80"].values()]
+                for name in variants:
+                    hf[name].extend(summarize(ref, logits[name])[1:])
+    report = {key: {phase: metrics(rows) for phase, rows in phases.items()} for key, phases in pair.items()}
+    report["hf_to_decode80"] = {name: metrics(rows) for name, rows in hf.items()}
+    groups = [group for key in pairs.values() for group in report[key].values()]
+    groups += report["hf_to_decode80"].values()
     report["passed"] = all(group["top1_matches"] == group["positions"] and group["max_kl"] <= 0.05
                            for group in groups)
     args.output.write_text(json.dumps(report, indent=2) + "\n")

@@ -23,6 +23,15 @@ struct MoeLayerProfile {
     // Packing, gate/up GEMM, SwiGLU, down GEMM.
     std::array<float,4> tile8_ms,tile16_ms;
 };
+// GPU time of one step from CUDA events, grouped by layer kind.
+// Mixer phases include the input RMSNorm and residual; MoE phases include the post-attention RMSNorm.
+struct StepPhases {
+    float embed_ms=0,attention_ms=0,delta_ms=0,moe_full_ms=0,moe_delta_ms=0,head_ms=0;
+    // Host time spent issuing the same span. The GPU cannot wait on launches after the host has
+    // finished issuing, so this bounds launch-induced idle time unless the host blocks mid-step
+    // (as --moe-exact-tiles does once per layer).
+    float enqueue_ms=0;
+};
 
 class Engine {
     struct Impl;
@@ -30,10 +39,11 @@ class Engine {
 public:
     int slots, pages;
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
-           int decode_tile=default_decode_tile);
+           int decode_tile=default_decode_tile, bool exact_tiles=false);
     ~Engine();
     void map_pages(int slot, const std::vector<int>& pages);
     std::vector<int> step(const Batch&, std::vector<float>* logits,
-                          std::vector<MoeLayerProfile>* profile=nullptr, bool eight_first=false);
+                          std::vector<MoeLayerProfile>* profile=nullptr, bool eight_first=false,
+                          StepPhases* phases=nullptr);
     size_t used_memory() const;
 };

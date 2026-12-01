@@ -37,16 +37,16 @@ def check_decode80_dispatch(binary, model, root):
     requests = [dict(id=i, input_ids=[i + 1], max_new_tokens=n) for i, n in enumerate(limits)]
     data = "".join(json.dumps(row) + "\n" for row in requests)
     outputs = []
-    for tile in (16, 8):
-        metrics = root / f"decode80-{tile}.json"
+    for tile, extra in ((16, []), (8, []), (16, ["--moe-exact-tiles"])):
+        metrics = root / f"decode80-{tile}{'-exact' if extra else ''}.json"
         cmd = [binary, "--model", str(model), "--max-seqs", "80", "--max-batch-tokens", "80",
-               "--max-context", "8", "--ignore-eos", "--moe-decode-tile", str(tile), "--metrics", str(metrics)]
+               "--max-context", "8", "--ignore-eos", "--moe-decode-tile", str(tile), "--metrics", str(metrics), *extra]
         proc = subprocess.run(cmd, input=data, text=True, stdout=subprocess.PIPE, check=True)
         trial = json.loads(metrics.read_text())["trials"][0]
         if trial["steps"] != 3 or trial["decode80_steps"] != 1 or trial["decode_batch_histogram"] != {"79": 1, "80": 1}:
             raise AssertionError("Misclassified a mixed or single-token prefill batch as pure decode")
         outputs.append({r["id"]: r["output_ids"] for r in map(json.loads, proc.stdout.splitlines())})
-    if outputs[0] != outputs[1] or [len(outputs[0][i]) for i in range(81)] != limits:
+    if any(o != outputs[0] for o in outputs) or [len(outputs[0][i]) for i in range(81)] != limits:
         raise AssertionError("Unexpected output with a tightly sized MoE tile workspace")
 
 

@@ -22,8 +22,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--binary", default="./qwen35")
     parser.add_argument("--moe-decode-tile", type=int, choices=(8, 16))
+    parser.add_argument("--moe-exact-tiles", action="store_true",
+                        help="launch only routed expert tiles; the host reads the tile count once per layer")
     parser.add_argument("--profile-moe", action="store_true",
                         help="run one diagnostic trial with paired replays on real 80-request decode steps")
+    parser.add_argument("--profile-phases", action="store_true",
+                        help="run one diagnostic trial with CUDA event timing of each layer's mixer and MoE")
     args = parser.parse_args()
     rows = workload()
     expected = {r["id"]: r["max_new_tokens"] for r in rows}
@@ -35,14 +39,20 @@ def main():
         root = Path(tmp)
         requests, metrics = root / "requests.jsonl", root / "metrics.json"
         requests.write_text("".join(json.dumps(r) + "\n" for r in rows))
-        repeats = 1 if args.profile_moe else 3
+        if args.profile_moe and args.profile_phases:
+            parser.error("--profile-moe and --profile-phases are separate diagnostic runs")
+        repeats = 1 if args.profile_moe or args.profile_phases else 3
         cmd = [args.binary, "--model", args.model, "--input", str(requests), "--metrics", str(metrics),
                "--max-seqs", "80", "--max-batch-tokens", "2048", "--max-context", "4096",
                "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", str(repeats)]
         if args.moe_decode_tile is not None:
             cmd.extend(["--moe-decode-tile", str(args.moe_decode_tile)])
+        if args.moe_exact_tiles:
+            cmd.append("--moe-exact-tiles")
         if args.profile_moe:
             cmd.append("--profile-moe")
+        if args.profile_phases:
+            cmd.append("--profile-phases")
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True)
         outputs = list(map(json.loads, proc.stdout.splitlines()))
         if Counter(r["id"] for r in outputs) != Counter(expected.keys()):
@@ -59,6 +69,17 @@ def main():
                                   output_range=[100, 1024], revision="59d61f3ce65a6d9863b86d2e96597125219dc754")
         args.output.write_text(json.dumps(report, indent=2) + "\n")
         print(f"{report['median_output_tokens_per_second']:.2f} output tokens/s")
+        last = trials[-1]["step_kinds"]
+        for kind, k in last.items():
+            if not k["steps"]:
+                continue
+            line = (f"  {kind:8s} {k['steps']:5d} steps {k['seconds']:8.2f} s  "
+                    f"p50 {k['ms']['p50']:8.2f} ms  decode {k['decode_rows']:6d}  prefill {k['prefill_rows']:6d}")
+            if "gpu_seconds" in k:
+                line += "  gpu " + " ".join(f"{name}={sec:.2f}" for name, sec in k["gpu_seconds"].items())
+                line += (f"  host_enqueue={k['host_enqueue_seconds']:.2f}"
+                         f" (p50 {k['host_enqueue_ms']['p50']:.2f} ms, {k['host_enqueue_to_gpu_ratio']['p50']:.3f} of gpu)")
+            print(line)
 
 
 if __name__ == "__main__":
