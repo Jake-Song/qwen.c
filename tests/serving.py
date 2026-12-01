@@ -1,0 +1,318 @@
+"""Run the production scheduler, IPC and HTTP application with a small CPU test engine."""
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build_worker(directory):
+    binary = directory / "qwen35"
+    host_sources = [
+        path for path in sorted((ROOT / "src").glob("*.cpp")) if path.name != "checkpoint.cpp"
+    ]
+    subprocess.run(
+        [
+            os.environ.get("CXX", "c++"),
+            "-std=c++17",
+            "-pthread",
+            "-Isrc",
+            "-Ithird_party",
+            *host_sources,
+            "tests/serving_engine.cpp",
+            "-o",
+            str(binary),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    return [
+        str(binary),
+        "--serve",
+        "--model",
+        "fixture",
+        "--max-seqs",
+        "2",
+        "--max-batch-tokens",
+        "8",
+        "--max-context",
+        "256",
+        "--max-waiting",
+        "1",
+    ]
+
+
+async def check_native(command):
+    proc = await asyncio.create_subprocess_exec(
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
+    )
+    events = []
+
+    async def send(op, ident, **fields):
+        proc.stdin.write(json.dumps({"op": op, "id": ident, **fields}).encode() + b"\n")
+        await proc.stdin.drain()
+
+    async def until(kind, ident=None):
+        while line := await asyncio.wait_for(proc.stdout.readline(), 5):
+            event = json.loads(line)
+            events.append(event)
+            if event["type"] == kind and event.get("id") == ident:
+                return event
+        raise AssertionError(f"worker exited before {kind} {ident}")
+
+    async def submit(ident, prompt, limit):
+        await send("submit", ident, input_ids=prompt, max_new_tokens=limit)
+
+    try:
+        ready = await until("ready")
+        assert ready["slots"] == 2
+        await submit("a", [6], 220)
+        await until("token", "a")
+        await submit("b", [6], 220)
+        await until("token", "b")
+        await send("stats", "active")
+        stats = await until("stats", "active")
+        assert stats["running"] == 2 and stats["free_slots"] == 0
+
+        await submit("queued", [1], 8)
+        await submit("overflow", [6], 5)
+        assert (await until("error", "overflow"))["code"] == "queue_full"
+        await send("cancel", "queued")
+        assert (await until("finish", "queued"))["reason"] == "cancelled"
+        assert not any(e["type"] == "token" and e["id"] == "queued" for e in events)
+
+        await submit("invalid", [99], 10)
+        assert (await until("error", "invalid"))["code"] == "invalid_request"
+        await send("cancel", "a")
+        assert (await until("finish", "a"))["reason"] == "cancelled"
+        # Prefill spans several steps in the freed slot while b keeps decoding.
+        await submit("replacement", [1] * 19, 8)
+        assert (await until("finish", "replacement"))["reason"] == "eos"
+        tokens = [e["token"] for e in events if e["type"] == "token" and e["id"] == "replacement"]
+        assert tokens == [2, 3, 4, 5], tokens
+        await send("cancel", "b")
+        assert (await until("finish", "b"))["reason"] == "cancelled"
+        await send("stats", "idle")
+        stats = await until("stats", "idle")
+        assert (stats["waiting"], stats["running"]) == (0, 0)
+        assert (stats["free_slots"], stats["free_pages"]) == (ready["slots"], ready["pages"])
+
+        await submit("last", [6], 3)
+        proc.stdin.close()
+        assert (await until("finish", "last"))["reason"] == "length"
+        assert await asyncio.wait_for(proc.wait(), 5) == 0
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+def tokenizer_fixture():
+    from tokenizers import Tokenizer, decoders, models
+    from transformers import PreTrainedTokenizerFast
+
+    vocabulary = {
+        "[UNK]": 0,
+        "short": 1,
+        "<0xED>": 2,
+        "<0x95>": 3,
+        "<0x9C>": 4,
+        "[EOS]": 5,
+        "long": 6,
+    }
+    backend = Tokenizer(models.WordLevel(vocabulary, unk_token="[UNK]"))
+    backend.decoder = decoders.ByteFallback()
+    return PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        eos_token="[EOS]",
+        unk_token="[UNK]",
+        chat_template="{{ messages[-1].content }}",
+    )
+
+
+async def request(app, path, payload=None, on_chunk=None):
+    # Drive ASGI directly so a test can stall one client's writes or inject a disconnect.
+    inbound = asyncio.Queue()
+    await inbound.put(
+        {"type": "http.request", "body": json.dumps(payload).encode() if payload else b""}
+    )
+    status = None
+    body = bytearray()
+
+    async def send(event):
+        nonlocal status
+        if event["type"] == "http.response.start":
+            status = event["status"]
+        else:
+            chunk = event.get("body", b"")
+            body.extend(chunk)
+            if on_chunk and chunk:
+                await on_chunk(chunk, inbound)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST" if payload else "GET",
+        "path": path,
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "scheme": "http",
+    }
+    await asyncio.wait_for(app(scope, inbound.get, send), 10)
+    return status, bytes(body)
+
+
+def sse_data(body):
+    return [line[6:] for line in body.decode().splitlines() if line.startswith("data: ")]
+
+
+def check_parity(binary, model):
+    """Compare streamed IDs with CLI generation on identical greedy single-request steps."""
+    command = [
+        binary,
+        "--model",
+        str(model),
+        "--max-seqs",
+        "1",
+        "--max-context",
+        "64",
+        "--max-batch-tokens",
+        "4",
+    ]
+    job = {"id": "parity", "input_ids": [6, 1, 2, 3, 4, 2, 1], "max_new_tokens": 8}
+
+    def run(args, payload):
+        process = subprocess.run(
+            args, input=json.dumps(payload) + "\n", stdout=subprocess.PIPE, text=True, check=True
+        )
+        return [json.loads(line) for line in process.stdout.splitlines()]
+
+    (expected,) = run(command, job)
+    events = run([*command, "--serve"], {**job, "op": "submit"})
+    assert events[0]["type"] == "ready" and events[1]["type"] == "accepted"
+    assert [e["token"] for e in events[2:-1]] == expected["output_ids"]
+    assert events[-1] == {"type": "finish", "id": job["id"], "reason": expected["finish_reason"]}
+
+
+async def check_http(command):
+    from serving.app import create_app
+
+    app = create_app("fixture", command, tokenizer_fixture, max_pending=8, stream_buffer=4)
+    chat = "/v1/chat/completions"
+
+    def prompt(text, limit, stream=False):
+        return {
+            "model": "fixture",
+            "messages": [{"role": "user", "content": text}],
+            "max_tokens": limit,
+            "stream": stream,
+        }
+
+    async def wait_for_free_slots():
+        for _ in range(80):
+            status, metrics = await request(app, "/metrics")
+            assert status == 200
+            for line in metrics.decode().splitlines():
+                if line.startswith("qwen_free_slots ") and float(line.split()[1]) == 2:
+                    return
+            await asyncio.sleep(0.015)
+        raise AssertionError("cancel did not release the GPU slot")
+
+    async with app.router.lifespan_context(app):
+        assert (await request(app, "/ready"))[0] == 200
+        status, raw = await request(app, chat, prompt("short", 16))
+        result = json.loads(raw)
+        assert status == 200 and result["choices"][0]["message"]["content"] == "한", result
+        assert result["choices"][0]["finish_reason"] == "stop"
+        assert result["usage"]["prompt_tokens"] == 1 and result["usage"]["completion_tokens"] == 4
+        streamed = prompt("short", 16, stream=True) | {"stream_options": {"include_usage": True}}
+        status, raw = await request(app, chat, streamed)
+        data = sse_data(raw)
+        assert status == 200 and data[-1] == "[DONE]", raw
+        usage = json.loads(data[-2])
+        assert usage["usage"] == result["usage"] and usage["choices"] == []
+        choices = [json.loads(item)["choices"][0] for item in data[:-2]]
+        assert "".join(choice["delta"].get("content") or "" for choice in choices) == "한"
+        assert choices[-1]["finish_reason"] == "stop"
+        assert (await request(app, chat, prompt("long", 257)))[0] in (400, 422)
+
+        async def disconnect(chunk, inbound):
+            if b'"long"' in chunk:
+                await inbound.put({"type": "http.disconnect"})
+
+        status, partial = await request(
+            app, chat, prompt("long", 220, stream=True), on_chunk=disconnect
+        )
+        assert status == 200 and b"[DONE]" not in partial
+        await wait_for_free_slots()
+
+        blocked, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_writer(chunk, inbound):
+            if b'"long"' in chunk:
+                blocked.set()
+                await release.wait()
+
+        slow = asyncio.create_task(
+            request(app, chat, prompt("long", 220, stream=True), slow_writer)
+        )
+        try:
+            await asyncio.wait_for(blocked.wait(), 5)
+            # A second client can complete while the first client stalls an SSE write.
+            status, body = await request(app, chat, prompt("short", 8))
+            assert status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "한"
+            await wait_for_free_slots()
+        finally:
+            release.set()
+            _, raw = await slow
+        data = sse_data(raw)
+        assert data[-1] == "[DONE]" and any("error" in json.loads(item) for item in data[:-1])
+
+        async def fail_worker(chunk, inbound):
+            if b'"long"' in chunk and app.state.worker.ready:
+                app.state.worker.process.terminate()
+
+        _, raw = await request(app, chat, prompt("long", 220, stream=True), on_chunk=fail_worker)
+        data = sse_data(raw)
+        assert (
+            data[-1] == "[DONE]" and json.loads(data[-2])["error"]["code"] == "worker_unavailable"
+        )
+        assert (await request(app, "/ready"))[0] == 503
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--native-only", action="store_true", help="run without Python serving dependencies"
+    )
+    parser.add_argument(
+        "--gpu-model", type=Path, help="also compare CLI and worker on this CUDA checkpoint"
+    )
+    parser.add_argument(
+        "--binary", default=str(ROOT / "qwen35"), help="CUDA executable for --gpu-model"
+    )
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        command = build_worker(Path(tmp))
+        asyncio.run(check_native(command))
+        check_parity(command[0], "fixture")
+        print("Native online scheduler checks passed")
+        if not args.native_only:
+            import sys
+
+            sys.path.insert(0, str(ROOT))
+            asyncio.run(check_http(command))
+            print("HTTP serving checks passed")
+    if args.gpu_model:
+        check_parity(args.binary, args.gpu_model)
+        print("CUDA CLI and worker token IDs match")
+
+
+if __name__ == "__main__":
+    main()

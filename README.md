@@ -21,6 +21,46 @@ printf '%s\n' '{"id":"sky","prompt":"하늘은 왜 파란가요?","max_new_token
   python tools/generate.py --model model
 ```
 
+## HTTP 서빙
+
+서버는 Linux와 Python 3.11 이상을 사용합니다. FastAPI 프로세스 하나가 토크나이저를 로드하고, 같은 호스트의 상주 `qwen35 --serve` 워커 하나와 비동기 JSONL로 통신합니다. 워커는 시작할 때 한 번 GPU에 가중치를 올립니다. 배치 CLI와 같은 스케줄러가 매 스텝 사이에 새 요청과 취소를 처리합니다.
+
+```sh
+python -m pip install -r requirements-serve.txt
+make -j
+python -m serving --model model --served-model-name qwen35 --port 8000 -- \
+  --max-seqs 80 --max-batch-tokens 2048 --max-waiting 128
+```
+
+기본 주소는 `127.0.0.1:8000`입니다. 다음 요청은 체크포인트의 채팅 템플릿을 사용하고, 완성된 텍스트 조각을 SSE로 전송합니다. 마지막에 사용량과 `[DONE]`이 옵니다.
+
+```sh
+curl -N http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen35","messages":[{"role":"user","content":"하늘은 왜 파란가요?"}],"max_tokens":64,"stream":true,"stream_options":{"include_usage":true}}'
+```
+
+| 경로 | 동작 |
+|---|---|
+| `POST /v1/chat/completions` | OpenAI Chat Completions 형식의 텍스트 API. `system`, `user`, `assistant` 역할과 문자열 메시지를 받습니다. 기본 응답은 본문과 토큰 사용량을 담은 JSON입니다. |
+| `GET /v1/models` | `--served-model-name`으로 등록한 모델 ID를 반환합니다. |
+| `GET /ready`, `GET /health` | 워커가 준비됐으면 HTTP 200을, 실행 중 워커가 끊기면 503을 반환합니다. |
+| `GET /metrics` | Prometheus 형식으로 실행·대기 요청 수, 남은 슬롯·KV 페이지, 생성 토큰 수, 첫 토큰 지연과 토큰 간 지연 히스토그램을 제공합니다. |
+
+출력 한도는 `max_tokens` 또는 `max_completion_tokens` 중 하나로 지정하며, 생략하면 남은 컨텍스트에서 최대 256토큰을 생성합니다. 기본 `temperature`는 0입니다. 양수이면 전체 어휘에서 샘플링하며 `seed`를 지정할 수 있습니다. EOS와 길이 한도는 HTTP 응답에서 각각 `stop`, `length`로 표시됩니다. 사용량에는 생성된 EOS도 포함됩니다.
+
+워커 옵션은 실행 명령의 `--` 뒤에 둡니다. `--max-waiting`은 슬롯이나 페이지를 기다리는 요청 수를, API 옵션 `--max-pending`은 토큰화와 응답 전송을 포함해 처리 중인 HTTP 요청 수를 제한합니다. 한도를 넘는 새 요청에는 HTTP 429를 반환합니다. 연결이 끊기거나 느린 클라이언트의 토큰 버퍼(`--stream-buffer`)가 가득 차면 해당 요청을 취소하고 워커가 슬롯과 페이지를 회수합니다.
+
+실행 중인 서버에 다음 명령으로 부하를 걸 수 있습니다. `--rate`는 초당 목표 도착 수이며 실제 동시 연결은 `--concurrency`로 제한합니다. `--prompt`를 여러 번 주면 순서대로 사용합니다. 결과에는 성공·실패 수, 서버가 보고한 출력 토큰 기준 처리량, 클라이언트에서 관측한 첫 텍스트 도착·텍스트 조각 간격·전체 지연의 p50과 p95가 들어갑니다. 한 글자가 여러 토큰에 걸치면 하나의 텍스트 조각에 여러 토큰이 반영됩니다.
+
+```sh
+python tools/benchmark_serving.py --model qwen35 --requests 32 --concurrency 8 --rate 4
+```
+
+`python tests/serving.py`는 CPU 테스트 엔진을 실제 워커에 링크해 동시 요청 합류, 취소 후 슬롯·페이지 반환, 한글 스트리밍, 느린 클라이언트와 워커 종료를 검사합니다. CUDA 장치에서 `python tests/serving.py --gpu-model model`로 실행하면 실제 체크포인트의 greedy 생성 토큰 ID와 종료 사유를 배치 CLI와 워커 간에 비교합니다.
+
+A100 PCIe 80GB에서 공식 35B BF16 모델로 확인했습니다. 슬롯 두 개에서 생성 중인 요청에 두 번째 요청이 합류했고, 첫 연결을 끊은 뒤 두 번째 요청은 32토큰을 완료했습니다. 두 요청이 끝나자 슬롯 2개와 KV 페이지 16개가 모두 반환됐습니다. 기본 설정으로 기동했을 때는 슬롯 80개와 KV 페이지 14,074개가 준비됐고, 같은 입력의 JSON 응답과 SSE를 합친 텍스트·사용량·종료 사유가 일치했습니다. [측정 조건과 서빙 검증 결과](benchmarks/a100-serving-validation.json)
+
 ## 배치 입력과 출력
 
 `--input requests.jsonl`로 파일을 지정하거나 표준 입력으로 JSONL을 전달합니다. 실행기는 입력 끝까지 요청을 읽고, 생성이 끝나는 순서대로 결과를 한 줄씩 출력합니다.
@@ -38,8 +78,8 @@ printf '%s\n' '{"id":"sky","prompt":"하늘은 왜 파란가요?","max_new_token
 
 ## KV 캐시와 스케줄링
 
-- **Paged attention.** 전체 어텐션 10개 층은 요청별 페이지 테이블과 16토큰 단위 BF16 KV 캐시를 사용합니다. 프리필에서 RoPE를 적용한 K와 투영된 V를 저장합니다. 디코드에서 새 토큰의 K/V를 추가하고, 현재 위치까지 필요한 페이지를 CUDA 커널이 직접 읽습니다. 요청을 받을 때 출력 한도까지 필요한 페이지를 예약하고 완료 시 풀에 반환합니다. [페이지 예약과 반환](src/main.cpp) · [캐시 쓰기와 어텐션 커널](src/kernels.cuh)
-- **Chunked prefill과 연속 배칭.** 매 스텝에서 활성 요청의 디코드 토큰을 먼저 배치합니다. 남은 토큰 예산만큼 프롬프트를 처리하고, 다음 스텝에서 저장된 위치부터 이어갑니다. Gated DeltaNet 30개 층은 요청 슬롯마다 FP32 순환 상태와 인과적 합성곱 이력을 유지합니다. 슬롯을 재사용하는 새 요청은 위치 0에서 상태를 초기화합니다. [스케줄러](src/main.cpp) · [모델 실행 경로](src/engine.cu)
+- **Paged attention.** 전체 어텐션 10개 층은 요청별 페이지 테이블과 16토큰 단위 BF16 KV 캐시를 사용합니다. 프리필에서 RoPE를 적용한 K와 투영된 V를 저장합니다. 디코드에서 새 토큰의 K/V를 추가하고, 현재 위치까지 필요한 페이지를 CUDA 커널이 직접 읽습니다. 요청을 받을 때 출력 한도까지 필요한 페이지를 예약하고 완료 시 풀에 반환합니다. [페이지 예약과 반환](src/scheduler.cpp) · [캐시 쓰기와 어텐션 커널](src/kernels.cuh)
+- **Chunked prefill과 연속 배칭.** 매 스텝에서 활성 요청의 디코드 토큰을 먼저 배치합니다. 남은 토큰 예산만큼 프롬프트를 처리하고, 다음 스텝에서 저장된 위치부터 이어갑니다. Gated DeltaNet 30개 층은 요청 슬롯마다 FP32 순환 상태와 인과적 합성곱 이력을 유지합니다. 슬롯을 재사용하는 새 요청은 위치 0에서 상태를 초기화합니다. [스케줄러](src/scheduler.cpp) · [모델 실행 경로](src/engine.cu)
 - **MoE.** 각 층에서 토큰마다 256개 전문가 중 8개를 고르고 라우팅 가중치를 다시 정규화합니다. GPU에서 같은 전문가로 갈 토큰을 모아 16행 타일 단위로 BF16 cuBLAS 행렬곱을 수행하고, sigmoid 게이트를 적용한 공유 전문가의 출력을 더합니다. 어휘 로짓은 다음 토큰을 생성할 행에만 계산합니다.
 
 | 옵션 | 기본값 | 의미 |

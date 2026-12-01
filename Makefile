@@ -4,7 +4,7 @@ ARCH ?= 80
 CPPFLAGS := -Isrc -Ithird_party
 CXXFLAGS := -std=c++17 -O3 -Wall -Wextra -MMD -MP
 NVFLAGS := -std=c++17 -O3 -lineinfo -ccbin $(CXX) -gencode arch=compute_$(ARCH),code=sm_$(ARCH) -MMD -MP
-OBJ := build/checkpoint.o build/main.o build/engine.o
+OBJ := build/checkpoint.o build/main.o build/scheduler.o build/serving.o build/engine.o
 
 qwen35: $(OBJ)
 	$(NVCC) -ccbin $(CXX) $^ -lcublas -o $@

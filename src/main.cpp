@@ -1,5 +1,4 @@
-#include "engine.hpp"
-#include "json.hpp"
+#include "scheduler.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -10,19 +9,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace fs = std::filesystem;
-using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
-
-struct Options {
-    fs::path model, input, metrics, dump;
-    int seqs = 80, rows = 2048, context = 4096, repeat = 1, decode_tile = default_decode_tile;
-    double fraction = .94;
-    float temperature = 0;
-    uint64_t seed = 0;
-    bool inspect = false, ignore_eos = false, warmup = false, profile_moe = false,
-         exact_tiles = false, profile_phases = false;
-};
 
 static int positive(const std::string& v, int maximum) {
     size_t end = 0;
@@ -56,6 +43,10 @@ static Options options(int argc, char** argv) {
 
         if (flag == "--model")
             o.model = value();
+        else if (flag == "--serve")
+            o.serve = true;
+        else if (flag == "--max-waiting")
+            o.max_waiting = positive(value(), 65535);
         else if (flag == "--input")
             o.input = value();
         else if (flag == "--metrics")
@@ -102,6 +93,7 @@ static Options options(int argc, char** argv) {
             std::cout
                 << "qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
+                   "       [--serve [--max-waiting N]]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
                    "       [--moe-decode-tile 8|16] [--moe-exact-tiles] [--profile-moe] [--profile-phases]\n";
             std::exit(0);
@@ -121,31 +113,13 @@ static Options options(int argc, char** argv) {
         throw std::runtime_error(
             "--profile-phases requires --metrics FILE and excludes --profile-moe");
 
+    if (o.serve && (o.inspect || !o.input.empty() || !o.metrics.empty() || !o.dump.empty() ||
+                    o.warmup || o.repeat != 1))
+        throw std::runtime_error("--serve reads stdin and does not support offline diagnostics");
+
     return o;
 }
 
-struct Request {
-    json id;
-    std::vector<int> prompt, teacher;
-    int limit;
-    float temperature;
-    uint64_t seed;
-};
-static std::vector<int> tokens(const json& arr, int vocab) {
-    if (!arr.is_array())
-        throw std::runtime_error("token IDs must be an array");
-
-    std::vector<int> ids;
-
-    for (const auto& j : arr) {
-        if (!j.is_number_unsigned() || j.get<uint64_t>() >= uint64_t(vocab))
-            throw std::runtime_error("token outside vocabulary");
-
-        ids.push_back(j.get<int>());
-    }
-
-    return ids;
-}
 static std::vector<Request> read_requests(std::istream& in, const Options& o, const Config& c) {
     std::vector<Request> requests;
     std::set<std::string> seen;
@@ -159,46 +133,9 @@ static std::vector<Request> read_requests(std::istream& in, const Options& o, co
             continue;
 
         try {
-            auto j = json::parse(line);
-            Request r{};
-            r.id = j.at("id");
-
-            if (!r.id.is_string() && !r.id.is_number_integer())
-                throw std::runtime_error("id must be a string or integer");
-
-            std::string key = r.id.dump();
-
-            if (!seen.insert(key).second)
+            Request r = parse_request(json::parse(line), o, c);
+            if (!seen.insert(r.id.dump()).second)
                 throw std::runtime_error("duplicate id");
-
-            r.prompt = tokens(j.at("input_ids"), c.vocab);
-            const auto& gen = j.at("max_new_tokens");
-
-            if (r.prompt.empty() || !gen.is_number_unsigned() ||
-                gen.get<uint64_t>() > uint64_t(o.context) ||
-                r.prompt.size() + gen.get<uint64_t>() > uint64_t(o.context))
-                throw std::runtime_error("empty prompt or request exceeds context limit");
-
-            r.limit = gen.get<int>();
-            r.temperature = j.value("temperature", o.temperature);
-
-            if (!(r.temperature >= 0) || !std::isfinite(r.temperature))
-                throw std::runtime_error("invalid temperature");
-            if (j.contains("seed") && !j["seed"].is_number_unsigned())
-                throw std::runtime_error("invalid seed");
-
-            r.seed = j.value("seed", o.seed);
-
-            for (unsigned char ch : key)
-                r.seed = (r.seed ^ ch) * 1099511628211ULL;
-
-            if (j.contains("teacher_ids")) {
-                r.teacher = tokens(j.at("teacher_ids"), c.vocab);
-
-                if (o.dump.empty() || int(r.teacher.size()) != r.limit)
-                    throw std::runtime_error(
-                        "teacher_ids requires --dump-logits and one ID per output");
-            }
 
             requests.push_back(std::move(r));
         } catch (const std::exception& e) {
@@ -211,11 +148,6 @@ static std::vector<Request> read_requests(std::istream& in, const Options& o, co
 
     return requests;
 }
-struct State {
-    int slot = -1, position = 0;
-    std::vector<int> pages, generated;
-    double last = 0;
-};
 static json percentiles(std::vector<double>& x) {
     if (x.empty())
         return nullptr;
@@ -246,10 +178,7 @@ struct KindStats {
 };
 static json run(Engine& engine, const Config& c, const Options& o, const std::vector<Request>& req,
                 bool emit, bool dump_logits) {
-    std::vector<State> st(req.size());
-    std::vector<int> slots(engine.slots), pages(engine.pages), active;
-    std::iota(slots.rbegin(), slots.rend(), 0);
-    std::iota(pages.rbegin(), pages.rend(), 0);
+    Scheduler scheduler(engine, o.rows);
     size_t next = 0, inputs = 0, outputs = 0, peak = engine.used_memory();
     int steps = 0, max_active = 0;
     std::vector<double> ttft, itl, decode80_ms;
@@ -257,104 +186,43 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
     json trace = json::array();
     json moe_samples = json::array();
     std::map<int, int> decode_sizes;
-    auto result = [&](int i, const char* reason) {
+    auto result = [&](const Request& r, const std::vector<int>& generated, const char* reason) {
         if (emit)
-            std::cout << json{{"id", req[i].id},
-                              {"output_ids", st[i].generated},
-                              {"finish_reason", reason}}
-                             .dump()
-                      << '\n'
-                      << std::flush;
+            std::cout
+                << json{{"id", r.id}, {"output_ids", generated}, {"finish_reason", reason}}.dump()
+                << '\n'
+                << std::flush;
     };
     auto start = Clock::now();
     auto elapsed = [&]() { return std::chrono::duration<double>(Clock::now() - start).count(); };
 
-    while (next < req.size() || !active.empty()) {
-        while (next < req.size() && !slots.empty()) {
-            int i = int(next);
+    while (next < req.size() || scheduler.running()) {
+        while (next < req.size() && scheduler.free_slots()) {
+            const auto& r = req[next];
+            if (!r.limit) {
+                result(r, {}, "length");
+            } else {
+                if (Scheduler::required_pages(r) > engine.pages)
+                    throw std::runtime_error("request exceeds the entire KV pool");
+                if (!scheduler.can_admit(r))
+                    break;
 
-            if (!req[i].limit) {
-                result(i, "length");
-                ++next;
-                continue;
+                scheduler.admit(r, int(next));
             }
-
-            int length = int(req[i].prompt.size()) + req[i].limit - 1;
-            int needed = (length + page_size - 1) / page_size;
-
-            if (needed > engine.pages)
-                throw std::runtime_error("request exceeds the entire KV pool");
-            if (needed > int(pages.size()))
-                break;
-
-            auto& s = st[i];
-            s.slot = slots.back();
-            slots.pop_back();
-            s.pages.assign(pages.end() - needed, pages.end());
-            pages.resize(pages.size() - needed);
-            engine.map_pages(s.slot, s.pages);
-            active.push_back(i);
             ++next;
         }
 
-        if (active.empty())
+        if (!scheduler.running())
             continue;
 
-        max_active = std::max(max_active, int(active.size()));
-        Batch b;
-        std::vector<int> sampled_requests;
-        auto append = [&](int i, bool decode) {
-            const auto& r = req[i];
-            auto& s = st[i];
-            int prompt = r.prompt.size(), first = b.rows.size();
-            int n = decode ? 1 : std::min(o.rows - first, prompt - s.position);
-
-            if (!n)
-                return;
-
-            b.segments.push_back({first, n, s.slot, s.position});
-
-            for (int j = 0; j < n; ++j) {
-                int id = decode ? (r.teacher.empty() ? s.generated.back()
-                                                     : r.teacher[s.generated.size() - 1])
-                                : r.prompt[s.position + j];
-                b.rows.push_back({id, s.slot, s.position + j});
-            }
-
-            if (!decode)
-                inputs += n;
-
-            s.position += n;
-
-            if (s.position >= prompt) {
-                uint64_t seed = r.seed + 0x9e3779b97f4a7c15ULL * (s.generated.size() + 1);
-                b.samples.push_back({first + n - 1, r.temperature, seed});
-                sampled_requests.push_back(i);
-            }
-        };
-        // Snapshot the phases so a request ending prefill is sampled exactly once.
-        std::vector<int> prefill;
-        int decoding = 0;
-
-        for (int i : active) {
-            if (st[i].position >= int(req[i].prompt.size())) {
-                append(i, true);
-                ++decoding;
-            } else
-                prefill.push_back(i);
-        }
-
+        max_active = std::max(max_active, scheduler.running());
+        auto step = scheduler.next_batch();
+        const Batch& b = step.batch;
+        const int decoding = b.decode_rows;
+        inputs += b.rows.size() - decoding;
         if (decoding)
             ++decode_sizes[decoding];
 
-        for (int i : prefill) {
-            if (int(b.rows.size()) == o.rows)
-                break;
-
-            append(i, false);
-        }
-
-        b.decode_rows = decoding;
         const bool decode80 = b.is_decode80();
         const size_t sample_number = decode80_ms.size() + 1;
         const bool profile = o.profile_moe && emit && decode80 &&
@@ -423,12 +291,12 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         }
 
         for (size_t j = 0; j < ids.size(); ++j) {
-            int i = sampled_requests[j], token = ids[j];
-            auto& s = st[i];
-            const auto& r = req[i];
+            int token = ids[j];
+            auto it = step.sampled[j];
+            auto& s = *it;
 
             if (dump_logits) {
-                fs::path path = o.dump / (std::to_string(i) + ".f32");
+                fs::path path = o.dump / (std::to_string(s.index) + ".f32");
                 std::ofstream file(path, std::ios::binary | (s.generated.empty() ? std::ios::trunc
                                                                                  : std::ios::app));
 
@@ -445,20 +313,12 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
             s.last = now;
             s.generated.push_back(token);
             ++outputs;
-            bool eos = !o.ignore_eos && std::find(c.eos.begin(), c.eos.end(), token) != c.eos.end();
-
-            if (eos || int(s.generated.size()) == r.limit) {
-                result(i, eos ? "eos" : "length");
-                slots.push_back(s.slot);
-                s.slot = -1;
-                pages.insert(pages.end(), s.pages.begin(), s.pages.end());
-                s.pages.clear();
+            if (const char* reason = s.finish_reason(c, o.ignore_eos)) {
+                result(s.request, s.generated, reason);
+                scheduler.release(it);
             }
         }
 
-        active.erase(
-            std::remove_if(active.begin(), active.end(), [&](int i) { return st[i].slot < 0; }),
-            active.end());
         ++steps;
 
         if (steps == 1 || steps % 32 == 0)
@@ -549,6 +409,13 @@ int main(int argc, char** argv) {
         }
 
         o.context = std::min(o.context, model.c.max_context);
+        if (o.serve) {
+            Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.decode_tile,
+                          o.exact_tiles);
+            serve(engine, model.c, o);
+            return 0;
+        }
+
         std::ifstream file;
 
         if (!o.input.empty() && o.input != "-") {

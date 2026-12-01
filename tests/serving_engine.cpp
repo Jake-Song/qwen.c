@@ -1,0 +1,58 @@
+// Link in place of engine.cu and checkpoint.cpp to exercise the real CLI and scheduler on CPU.
+#include "engine.hpp"
+#include <chrono>
+#include <stdexcept>
+#include <thread>
+
+Checkpoint::Checkpoint(const std::filesystem::path&) : c{} {
+    c.max_context = 256;
+    c.vocab = 7;
+    c.eos = {5};
+}
+
+struct Engine::Impl {
+    int max_rows;
+    std::vector<int> positions, mapped_pages;
+};
+
+Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, int, bool)
+    : impl(std::make_unique<Impl>()), slots(max_seqs),
+      pages(slots * ((context + page_size - 1) / page_size)) {
+    impl->max_rows = max_rows;
+    impl->positions.resize(slots);
+    impl->mapped_pages.resize(slots);
+}
+
+Engine::~Engine() = default;
+
+void Engine::map_pages(int slot, const std::vector<int>& allocated) {
+    impl->positions.at(slot) = 0;
+    impl->mapped_pages.at(slot) = allocated.size();
+}
+
+size_t Engine::used_memory() const {
+    return 0;
+}
+
+std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
+                              std::vector<MoeLayerProfile>*, bool, StepPhases*) {
+    if (batch.rows.empty() || int(batch.rows.size()) > impl->max_rows)
+        throw std::runtime_error("scheduler exceeded the step budget");
+
+    for (const auto& row : batch.rows) {
+        auto& position = impl->positions.at(row.slot);
+        if (row.pos != position++ || row.pos >= impl->mapped_pages.at(row.slot) * page_size)
+            throw std::runtime_error("invalid token position or KV reservation");
+    }
+
+    // The short prompt (1) generates three UTF-8 bytes (2..4) and EOS (5).
+    // The long prompt (6) repeats until the scheduler cancels it or hits its output limit.
+    std::vector<int> output;
+    for (const auto& sample : batch.samples) {
+        int token = batch.rows.at(sample.row).token;
+        output.push_back(token == 6 ? 6 : token + 1);
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+    return output;
+}
