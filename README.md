@@ -23,6 +23,8 @@ printf '%s\n' '{"id":"sky","prompt":"하늘은 왜 파란가요?","max_new_token
 
 ## HTTP 서빙
 
+[Google Colab에서 서빙 노트북 열기](https://colab.research.google.com/github/Jake-Song/qwen.c/blob/moe-exact-tiles-step-breakdown/notebooks/serving.ipynb) · [노트북 파일](notebooks/serving.ipynb)
+
 서버는 Linux와 Python 3.11 이상을 사용합니다. FastAPI 프로세스 하나가 토크나이저를 로드하고, 같은 호스트의 상주 `qwen35 --serve` 워커 하나와 비동기 JSONL로 통신합니다. 워커는 시작할 때 한 번 GPU에 가중치를 올립니다. 배치 CLI와 같은 스케줄러가 매 스텝 사이에 새 요청과 취소를 처리합니다.
 
 ```sh
