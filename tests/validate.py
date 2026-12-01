@@ -47,6 +47,7 @@ def check_sampling(binary, model, cases):
 
     ids = list(range(len(cases)))
     first = generate(1, ids, 19)
+
     if generate(2, reversed(ids), 19) != first:
         raise AssertionError("Seeded tiny-model sampling changed with request order")
     if generate(2, ids, 20) == first:
@@ -59,6 +60,7 @@ def check_decode80_dispatch(binary, model, root):
     requests = [dict(id=i, input_ids=[i + 1], max_new_tokens=n) for i, n in enumerate(limits)]
     data = "".join(json.dumps(row) + "\n" for row in requests)
     outputs = []
+
     for tile, extra in ((16, []), (8, []), (16, ["--moe-exact-tiles"])):
         metrics = root / f"decode80-{tile}{'-exact' if extra else ''}.json"
         cmd = [
@@ -80,6 +82,7 @@ def check_decode80_dispatch(binary, model, root):
         ]
         proc = subprocess.run(cmd, input=data, text=True, stdout=subprocess.PIPE, check=True)
         trial = json.loads(metrics.read_text())["trials"][0]
+
         if (
             trial["steps"] != 3
             or trial["decode80_steps"] != 1
@@ -88,9 +91,11 @@ def check_decode80_dispatch(binary, model, root):
             raise AssertionError(
                 "Misclassified a mixed or single-token prefill batch as pure decode"
             )
+
         outputs.append(
             {r["id"]: r["output_ids"] for r in map(json.loads, proc.stdout.splitlines())}
         )
+
     if any(o != outputs[0] for o in outputs) or [len(outputs[0][i]) for i in range(81)] != limits:
         raise AssertionError("Unexpected output with a tightly sized MoE tile workspace")
 
@@ -113,12 +118,14 @@ def main():
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+
         for label, slots, order in [
             ("singleton", 1, list(range(len(cases)))),
             ("mixed", 2, list(range(len(cases)))),
             ("reordered", 2, list(reversed(range(len(cases))))),
         ]:
             requests = []
+
             for i in order:
                 case = cases[i]
                 forced = case["reference_token_ids"]
@@ -130,6 +137,7 @@ def main():
                         teacher_ids=forced,
                     )
                 )
+
             dump = tmp / label
             cmd = [
                 args.binary,
@@ -148,22 +156,28 @@ def main():
             data = "".join(json.dumps(r) + "\n" for r in requests)
             proc = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, text=True, check=True)
             results = {r["id"]: r for r in map(json.loads, proc.stdout.splitlines())}
+
             if set(results) != set(order):
                 raise AssertionError("Missing completions")
+
             for j, i in enumerate(order):
                 ref = np.fromfile(args.reference / f"{i}.f32", dtype="<f4").reshape(-1, vocab)
                 actual = np.fromfile(dump / f"{j}.f32", dtype="<f4").reshape(ref.shape)
                 lp, lq = logsoftmax(ref), logsoftmax(actual)
                 kl = (np.exp(lp) * (lp - lq)).sum(-1)
+
                 if not np.isfinite(kl).all():
                     raise ValueError("Nonfinite candidate distribution")
+
                 for pos, token in enumerate(cases[i]["reference_token_ids"]):
                     sampled = results[i]["output_ids"][pos]
+
                     if (
                         sampled != int(actual[pos].argmax())
                         or results[i]["finish_reason"] != "length"
                     ):
                         raise AssertionError("Inconsistent greedy sampling or stop reason")
+
                     rows.append(
                         dict(
                             run=label,
@@ -174,15 +188,20 @@ def main():
                             kl=float(kl[pos]),
                         )
                     )
+
         if args.test_generation:
             model = tmp / "eos-model"
             model.mkdir()
+
             for path in args.model.iterdir():
                 if path.is_file() and path.name != "generation_config.json":
                     (model / path.name).symlink_to(path.resolve())
+
             stops = [case["reference_token_ids"][0] for case in cases[:2]]
+
             if len(set(stops)) != 2:
                 raise AssertionError("EOS test requires two distinct first tokens")
+
             (model / "generation_config.json").write_text(json.dumps({"eos_token_id": stops}))
             batch = [
                 dict(id=i, input_ids=c["prompt_token_ids"], max_new_tokens=4)
@@ -201,8 +220,10 @@ def main():
                 r["id"]: (r["output_ids"], r["finish_reason"])
                 for r in map(json.loads, proc.stdout.splitlines())
             }
+
             if result != {0: ([stops[0]], "eos"), 1: ([stops[1]], "eos"), 2: ([], "length")}:
                 raise AssertionError(f"Unexpected EOS results: {result}")
+
             check_sampling(args.binary, args.model, cases)
             check_decode80_dispatch(args.binary, args.model, tmp)
     report = dict(
@@ -212,6 +233,7 @@ def main():
         rows=rows,
     )
     report["passed"] = report["matches"] == len(rows) and report["max_kl"] <= 0.05
+
     if args.test_generation:
         report["generation_checks"] = [
             "both_eos_ids",
@@ -220,8 +242,10 @@ def main():
             "per_request_seed",
             "decode80_mixed_and_tight_workspace",
         ]
+
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print({k: v for k, v in report.items() if k != "rows"})
+
     if not report["passed"]:
         raise SystemExit(1)
 

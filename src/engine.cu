@@ -82,8 +82,10 @@ class Reader {
     std::ifstream& seek(const Tensor& t) {
         auto it = files.try_emplace(t.file, t.file, std::ios::binary).first;
         auto& file = it->second;
+
         if (!file.seekg(t.offset))
             throw std::runtime_error("seek failed: " + t.file.string());
+
         return file;
     }
 
@@ -91,25 +93,33 @@ public:
     explicit Reader(const Checkpoint& m) : model(m) {}
     Device<B> matrices(const std::vector<std::string>& names, size_t padding = 0) {
         size_t elements = padding;
+
         for (const auto& name : names)
             elements += model.tensors.at(name).bytes / 2;
+
         Device<B> result;
         result.allocate(elements);
         char* dest = reinterpret_cast<char*>(result.p);
+
         for (const auto& name : names) {
             const auto& t = model.tensors.at(name);
             auto& file = seek(t);
+
             for (size_t at = 0; at < t.bytes;) {
                 size_t n = std::min<size_t>(t.bytes - at, staging.size());
+
                 if (!file.read(staging.data(), n))
                     throw std::runtime_error("truncated tensor: " + name);
+
                 CUDA(cudaMemcpy(dest, staging.data(), n, cudaMemcpyHostToDevice));
                 at += n;
                 dest += n;
             }
         }
+
         if (padding)
             CUDA(cudaMemset(dest, 0, padding * sizeof(B)));
+
         return result;
     }
     Device<float> vector(const std::string& name) {
@@ -117,18 +127,22 @@ public:
         auto& file = seek(t);
         size_t n = t.bytes / (t.fp32 ? 4 : 2);
         std::vector<float> values(n);
+
         if (t.fp32) {
             if (!file.read(reinterpret_cast<char*>(values.data()), t.bytes))
                 throw std::runtime_error("short read: " + name);
         } else {
             std::vector<uint16_t> bits(n);
+
             if (!file.read(reinterpret_cast<char*>(bits.data()), t.bytes))
                 throw std::runtime_error("short read: " + name);
+
             for (size_t i = 0; i < n; ++i) {
                 uint32_t word = uint32_t(bits[i]) << 16;
                 std::memcpy(&values[i], &word, 4);
             }
         }
+
         Device<float> result;
         result.allocate(n);
         result.upload(values.data(), n);
@@ -195,31 +209,40 @@ struct Engine::Impl {
           exact_tiles(exact_tiles) {
         if (decode_tile != 8 && decode_tile != 16)
             throw std::runtime_error("decode tile must be 8 or 16");
+
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
+
         if (gpu.major < 8)
             throw std::runtime_error("BF16 inference requires an Ampere or newer GPU (SM80+)");
+
         const int tiles16 = tile_bound(max_rows, c.top, c.experts, 16);
         const int tiles8 = max_seqs >= 80 ? tile_bound(80, c.top, c.experts, 8) : 0;
         const int max_tiles = std::max(tiles16, tiles8);
         const size_t packed_rows = std::max(size_t(tiles16) * 16, size_t(tiles8) * 8);
         int largest_proj = std::max({ff_pitch, c.channels() + c.vwidth() + 2 * c.value_heads,
                                      2 * (c.qwidth() + c.kvwidth())});
+
         if (size_t(max_rows) * std::max({largest_proj, c.hidden, c.shared}) > INT_MAX ||
             packed_rows * std::max(c.hidden, 2 * c.intermediate) > INT_MAX)
             throw std::runtime_error("batch exceeds kernel index range");
+
         Reader reader(model);
         std::string base = "model.language_model.";
         embedding = reader.matrices({base + "embed_tokens.weight"});
+
         if (!c.tied)
             head = reader.matrices({"lm_head.weight"});
+
         final_norm = reader.vector(base + "norm.weight");
         layers.resize(c.full.size());
+
         for (size_t i = 0; i < layers.size(); ++i) {
             auto& l = layers[i];
             std::string p = base + "layers." + std::to_string(i) + ".";
             l.input_norm = reader.vector(p + "input_layernorm.weight");
             l.post_norm = reader.vector(p + "post_attention_layernorm.weight");
+
             if (c.full[i]) {
                 std::string a = p + "self_attn.";
                 l.input_proj = reader.matrices(
@@ -237,6 +260,7 @@ struct Engine::Impl {
                 l.alog = reader.vector(a + "A_log");
                 l.bias = reader.vector(a + "dt_bias");
             }
+
             p += "mlp.";
             l.router_shared = reader.matrices(
                 {p + "gate.weight", p + "shared_expert.gate_proj.weight",
@@ -246,6 +270,7 @@ struct Engine::Impl {
             l.expert_up = reader.matrices({p + "experts.gate_up_proj"});
             l.expert_down = reader.matrices({p + "experts.down_proj"});
         }
+
         size_t r = max_rows;
         rows.allocate(r);
         segments.allocate(max_seqs);
@@ -282,19 +307,24 @@ struct Engine::Impl {
         size_t slot_cost = linear * (size_t(c.value_heads) * c.dk * c.dv * sizeof(float) +
                                      size_t(c.channels()) * (c.conv - 1) * sizeof(B));
         size_t page_cost = full * 2 * c.kvwidth() * page_size * sizeof(B);
+
         if (page_cost * page_stride + slot_cost > available)
             throw std::runtime_error(
                 "insufficient VRAM for one request at the configured context limit");
+
         // Leave at least one complete context's pages, then fill the remaining KV pool.
         if (slot_cost)
             max_seqs =
                 std::min<size_t>(max_seqs, (available - page_cost * page_stride) / slot_cost);
+
         size_t page_cap = size_t(max_seqs) * page_stride;
         page_count =
             int(page_cost ? std::min(page_cap, (available - max_seqs * slot_cost) / page_cost)
                           : page_cap);
+
         for (size_t i = 0; i < layers.size(); ++i) {
             auto& l = layers[i];
+
             if (c.full[i])
                 l.kv.allocate(size_t(page_count) * page_size * 2 * c.kvwidth());
             else {
@@ -302,6 +332,7 @@ struct Engine::Impl {
                 l.history.allocate(size_t(max_seqs) * (c.conv - 1) * c.channels());
             }
         }
+
         std::cerr << "Loaded " << model.tensors.size() << " tensors on " << gpu.name << ", "
                   << max_seqs << " request slots, " << page_count << " KV pages"
                   << (exact_tiles ? ", exact MoE tiles" : "") << "\n";
@@ -320,6 +351,7 @@ struct Engine::Impl {
                                                     gates.p, c.key_heads, c.value_heads, c.dk,
                                                     c.vwidth(), c.channels(), pitch);
         dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
+
         if (c.dk <= 128)
             delta_scan<4><<<grid, 128>>>(delta_qk.p, work.p, gates.p, l.state.p, context.p,
                                          segments.p, c.key_heads, c.value_heads, c.dk, c.dv,
@@ -328,6 +360,7 @@ struct Engine::Impl {
             delta_scan<8><<<grid, 128>>>(delta_qk.p, work.p, gates.p, l.state.p, context.p,
                                          segments.p, c.key_heads, c.value_heads, c.dk, c.dv,
                                          c.channels());
+
         gated_norm<<<dim3(n, c.value_heads), 256>>>(context.p, proj.p, l.gated_norm_weight.p,
                                                     c.value_heads, c.dv, pitch, c.channels(),
                                                     c.eps);
@@ -356,14 +389,17 @@ struct Engine::Impl {
         if constexpr (timed)
             (*events)[0].record();
         tile_offsets<tile_rows><<<1, 1>>>(counts.p, offsets.p, c.experts);
+
         if (exact_tiles) {
             // Launch only the tiles that hold routed rows instead of the worst-case bound.
             CUDA(
                 cudaMemcpy(host_tiles, offsets.p + c.experts, sizeof(int), cudaMemcpyDeviceToHost));
             tiles = *host_tiles;
+
             if (tiles < 1 || tiles > bound)
                 throw std::logic_error("routed tile count outside its bound");
         }
+
         permute<tile_rows><<<n * c.top, 128>>>(normed.p, packed.p, expert.p, positions, offsets.p,
                                                c.top, c.hidden);
         expert_pointers<tile_rows><<<ceildiv(tiles, 128), 128>>>(
@@ -408,11 +444,13 @@ struct Engine::Impl {
     void profile_moe(Layer& l, int n, bool narrow, bool eight_first, MoeLayerProfile& result) {
         if (!replay_order.p)
             replay_order.allocate(size_t(n) * c.top);
+
         ExpertEvents tile8, tile16;
         Event router_start, router_end, shared_start, shared_end;
         router_start.record();
         route_experts(l, n);
         router_end.record();
+
         if (eight_first) {
             replay_experts<8>(l, n, tile8);
             replay_experts<16>(l, n, tile16);
@@ -420,6 +458,7 @@ struct Engine::Impl {
             replay_experts<16>(l, n, tile16);
             replay_experts<8>(l, n, tile8);
         }
+
         // Recreate the configured result before updating the residual stream.
         selected_experts(l, n, narrow);
         shared_start.record();
@@ -431,6 +470,7 @@ struct Engine::Impl {
         result.eight_first = eight_first;
         result.router_ms = router_start.until(router_end);
         result.shared_ms = shared_start.until(shared_end);
+
         for (size_t i = 0; i < result.tile8_ms.size(); ++i) {
             result.tile8_ms[i] = tile8[i].until(tile8[i + 1]);
             result.tile16_ms[i] = tile16[i].until(tile16[i + 1]);
@@ -460,38 +500,51 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
     auto& c = e.c;
     int n = b.rows.size(), ns = b.segments.size(), outputs = b.samples.size();
     const bool narrow = b.is_decode80() && e.decode_tile == 8;
+
     if (profile) {
         if (!b.is_decode80())
             throw std::logic_error("MoE replay requires 80 pure decode rows");
+
         profile->resize(e.layers.size());
     }
+
     e.rows.upload(b.rows.data(), n);
     e.segments.upload(b.segments.data(), ns);
     e.samples.upload(b.samples.data(), outputs);
     const size_t layer_count = e.layers.size();
     Event* marks = nullptr;
     std::chrono::steady_clock::time_point issue_start, issue_end;
+
     if (phases) {
         if (!e.phase_events)
             e.phase_events = std::make_unique<Event[]>(3 + 2 * layer_count);
+
         marks = e.phase_events.get();
         marks[0].record();
         issue_start = std::chrono::steady_clock::now();
     }
+
     embed<<<n, 256>>>(e.rows.p, e.embedding.p, e.x.p, c.hidden);
+
     if (marks)
         marks[1].record();
+
     for (size_t i = 0; i < layer_count; ++i) {
         auto& l = e.layers[i];
         norm<<<n, 256>>>(e.x.p, l.input_norm.p, e.normed.p, c.hidden, c.eps);
+
         if (c.full[i])
             e.full_attention(l, n);
         else
             e.delta(l, n, ns);
+
         residual<<<ceildiv(n * c.hidden, 256), 256>>>(e.x.p, e.branch.p, n * c.hidden);
+
         if (marks)
             marks[2 + 2 * i].record();
+
         norm<<<n, 256>>>(e.x.p, l.post_norm.p, e.normed.p, c.hidden, c.eps);
+
         if (profile)
             e.profile_moe(l, n, narrow, eight_first != (i % 2 != 0), (*profile)[i]);
         else {
@@ -499,10 +552,13 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
             e.selected_experts(l, n, narrow);
             e.finish_moe(l, n);
         }
+
         if (marks)
             marks[3 + 2 * i].record();
     }
+
     std::vector<int> result(outputs);
+
     if (outputs) {
         norm<<<outputs, 256>>>(e.x.p, e.final_norm.p, e.normed.p, c.hidden, c.eps, e.samples.p);
         e.blas.linear(e.normed.p, c.tied ? e.embedding.p : e.head.p, e.logits.p, outputs, c.hidden,
@@ -511,36 +567,45 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
         sample_tiles<<<dim3(tiles, outputs), 256>>>(e.logits.p, e.samples.p, e.winners.p, c.vocab);
         sample_final<<<outputs, 256>>>(e.winners.p, e.sampled.p, tiles);
     }
+
     if (marks) {
         marks[2 + 2 * layer_count].record();
         issue_end = std::chrono::steady_clock::now();
     }
+
     if (outputs) {
         CUDA(cudaMemcpy(result.data(), e.sampled.p, outputs * sizeof(int), cudaMemcpyDeviceToHost));
+
         if (dump) {
             size_t count = size_t(outputs) * c.vocab;
             std::vector<B> host(count);
             CUDA(cudaMemcpy(host.data(), e.logits.p, count * sizeof(B), cudaMemcpyDeviceToHost));
             dump->resize(count);
+
             for (size_t i = 0; i < count; ++i)
                 (*dump)[i] = __bfloat162float(host[i]);
         }
     } else {
         CUDA(cudaDeviceSynchronize());
     }
+
     CUDA(cudaGetLastError());
+
     if (marks) {
         *phases = {};
         phases->embed_ms = marks[0].until(marks[1]);
+
         for (size_t i = 0; i < layer_count; ++i) {
             float mixer = marks[1 + 2 * i].until(marks[2 + 2 * i]),
                   moe = marks[2 + 2 * i].until(marks[3 + 2 * i]);
             (c.full[i] ? phases->attention_ms : phases->delta_ms) += mixer;
             (c.full[i] ? phases->moe_full_ms : phases->moe_delta_ms) += moe;
         }
+
         phases->head_ms = marks[1 + 2 * layer_count].until(marks[2 + 2 * layer_count]);
         phases->enqueue_ms =
             std::chrono::duration<float, std::milli>(issue_end - issue_start).count();
     }
+
     return result;
 }

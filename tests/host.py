@@ -18,10 +18,12 @@ def main():
         proc = subprocess.run(
             [args.binary, "--model", str(model), *flags], input=data, capture_output=True, text=True
         )
+
         if error is None:
             proc.check_returncode()
         elif proc.returncode == 0 or error not in proc.stderr:
             raise AssertionError((proc.returncode, proc.stderr, error))
+
         return proc.stdout
 
     assert json.loads(run(args.model, "--inspect"))["text_tensors"] == 72
@@ -41,6 +43,7 @@ def main():
     run(args.model, data="")
     request = {"id": "a", "input_ids": [2], "max_new_tokens": 3}
     run(args.model, data=(json.dumps(request) + "\n") * 2, error="duplicate id")
+
     for patch, error in [
         ({"input_ids": []}, "empty prompt"),
         ({"input_ids": [256]}, "outside vocabulary"),
@@ -48,11 +51,14 @@ def main():
         ({"temperature": -1}, "invalid temperature"),
     ]:
         run(args.model, data=json.dumps(request | patch), error=error)
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+
         for path in args.model.iterdir():
             if path.is_file():
                 (root / path.name).symlink_to(path.resolve())
+
         index_path = root / "model.safetensors.index.json"
         index = json.loads(index_path.read_text())
         index_path.unlink()

@@ -42,10 +42,12 @@ def tiny(model_dir):
     config._attn_implementation = "eager"
     config._experts_implementation = "eager"
     model = Qwen3_5MoeForCausalLM(config).eval().bfloat16()
+
     for layer in model.model.layers:
         if hasattr(layer, "linear_attn"):
             layer.linear_attn.A_log.data = layer.linear_attn.A_log.data.float()
             layer.linear_attn.norm.float()
+
     model_dir.mkdir(parents=True, exist_ok=True)
     cfg = config.to_dict()
     cfg.update(dtype="bfloat16", head_dim=32, eos_token_id=255)
@@ -54,6 +56,7 @@ def tiny(model_dir):
     )
     (model_dir / "generation_config.json").write_text(json.dumps(dict(eos_token_id=[254, 255])))
     shards = [{}, {}]
+
     for i, (name, value) in enumerate(model.state_dict().items()):
         name = (
             name.replace("model.", "model.language_model.", 1)
@@ -61,11 +64,14 @@ def tiny(model_dir):
             else name
         )
         shards[i % 2][name] = value.contiguous()
+
     index = {}
+
     for i, shard in enumerate(shards):
         filename = f"model-{i + 1:05}-of-00002.safetensors"
         save_file(shard, model_dir / filename)
         index.update(dict.fromkeys(shard, filename))
+
     (model_dir / "model.safetensors.index.json").write_text(json.dumps({"weight_map": index}))
     cases = [
         dict(prompt_token_ids=[(13 * j + i * 23 + 4) % 253 for j in range(n)], steps=s)
@@ -83,6 +89,7 @@ def main():
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(2)
+
     if args.kind == "tiny":
         text, head, cases = tiny(args.model)
     else:
@@ -98,21 +105,27 @@ def main():
         ).eval()
         text, head = model.model.language_model, model.lm_head
         cases = json.loads(Path(__file__).with_name("bf16_cases.json").read_text())["cases"]
+
     for i, case in enumerate(cases):
         prompt = case["prompt_token_ids"]
         ids = list(prompt)
         forced = case.get("reference_token_ids", [])
         reference = []
+
         for step in range(case.get("steps", len(forced))):
             inp = torch.tensor([ids], device=head.weight.device)
             hidden = text(input_ids=inp, use_cache=False).last_hidden_state
             logits = head(hidden[:, -1]).float().cpu()[0]
+
             if not torch.isfinite(logits).all():
                 raise ValueError("Nonfinite reference logits")
+
             reference.append(logits)
             ids.append(forced[step] if forced else int(logits.argmax()))
+
         case["reference_token_ids"] = ids[len(prompt) :]
         torch.stack(reference).numpy().tofile(args.out / f"{i}.f32")
+
     (args.out / "cases.json").write_text(json.dumps({"cases": cases}, indent=2))
 
 
