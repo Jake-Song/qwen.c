@@ -15,11 +15,11 @@ using Clock=std::chrono::steady_clock;
 
 struct Options {
     fs::path model,input,metrics,dump;
-    int seqs=80,rows=2048,context=4096,repeat=1;
+    int seqs=80,rows=2048,context=4096,repeat=1,decode_tile=default_decode_tile;
     double fraction=.94;
     float temperature=0;
     uint64_t seed=0;
-    bool inspect=false,ignore_eos=false,warmup=false;
+    bool inspect=false,ignore_eos=false,warmup=false,profile_moe=false;
 };
 
 static int positive(const std::string& v,int maximum) {
@@ -50,6 +50,11 @@ static Options options(int argc,char** argv) {
         else if (flag=="--max-batch-tokens") o.rows=positive(value(),65536);
         else if (flag=="--max-context") o.context=positive(value(),1048576);
         else if (flag=="--repeat") o.repeat=positive(value(),1000);
+        else if (flag=="--moe-decode-tile") {
+            o.decode_tile=positive(value(),16);
+            if (o.decode_tile!=8 && o.decode_tile!=16) throw std::runtime_error("decode tile must be 8 or 16");
+        }
+        else if (flag=="--profile-moe") o.profile_moe=true;
         else if (flag=="--memory-fraction") o.fraction=number(value());
         else if (flag=="--temperature") o.temperature=number(value());
         else if (flag=="--seed") { std::string s=value(); size_t end=0; o.seed=std::stoull(s,&end);
@@ -60,12 +65,15 @@ static Options options(int argc,char** argv) {
         else if (flag=="--help" || flag=="-h") {
             std::cout<<"qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                 "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
-                "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n";
+                "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
+                "       [--moe-decode-tile 8|16] [--profile-moe]\n";
             std::exit(0);
         } else throw std::runtime_error("unknown option "+flag);
     }
     if (o.model.empty() || !(o.fraction>0 && o.fraction<=1) || !std::isfinite(o.temperature) || o.temperature<0)
         throw std::runtime_error("supply --model DIR, a positive memory fraction <= 1 and a finite nonnegative temperature");
+    if (o.profile_moe && (o.metrics.empty() || o.repeat!=1))
+        throw std::runtime_error("--profile-moe requires --metrics FILE and one diagnostic trial");
     return o;
 }
 
@@ -146,7 +154,8 @@ static json run(Engine& engine,const Config& c,const Options& o,const std::vecto
     std::iota(pages.rbegin(),pages.rend(),0);
     size_t next=0,inputs=0,outputs=0,peak=engine.used_memory();
     int steps=0,max_active=0;
-    std::vector<double> ttft,itl;
+    std::vector<double> ttft,itl,decode80_ms;
+    json moe_samples=json::array();
     std::map<int,int> decode_sizes;
     auto result=[&](int i,const char* reason) {
         if (emit) std::cout<<json{{"id",req[i].id},{"output_ids",st[i].generated},{"finish_reason",reason}}.dump()<<'\n'<<std::flush;
@@ -202,9 +211,25 @@ static json run(Engine& engine,const Config& c,const Options& o,const std::vecto
             if (int(b.rows.size())==o.rows) break;
             append(i,false);
         }
+        b.decode_rows=decoding;
+        const bool decode80=b.is_decode80();
+        const size_t sample_number=decode80_ms.size()+1;
+        const bool profile=o.profile_moe && emit && decode80 &&
+            (sample_number==1 || sample_number==64 || sample_number==513);
+        std::vector<MoeLayerProfile> layer_profile;
         std::vector<float> logits;
-        auto ids=engine.step(b,dump_logits?&logits:nullptr);
+        const double step_start=decode80 ? elapsed() : 0;
+        auto ids=engine.step(b,dump_logits?&logits:nullptr,profile?&layer_profile:nullptr,moe_samples.size()%2==0);
         double now=elapsed();
+        if (decode80) decode80_ms.push_back((now-step_start)*1000);
+        if (profile) {
+            json layers=json::array();
+            for (const auto& layer:layer_profile)
+                layers.push_back({{"expert_counts",layer.counts},{"eight_first",layer.eight_first},
+                                  {"router_ms",layer.router_ms},{"shared_combine_ms",layer.shared_ms},
+                                  {"tile8_ms",layer.tile8_ms},{"tile16_ms",layer.tile16_ms}});
+            moe_samples.push_back({{"step",steps+1},{"decode80_step",sample_number},{"layers",std::move(layers)}});
+        }
         for (size_t j=0;j<ids.size();++j) {
             int i=sampled_requests[j],token=ids[j];
             auto& s=st[i]; const auto& r=req[i];
@@ -233,10 +258,14 @@ static json run(Engine& engine,const Config& c,const Options& o,const std::vecto
     double seconds=elapsed();
     json histogram=json::object();
     for (const auto& [size,count]:decode_sizes) histogram[std::to_string(size)]=count;
-    return {{"seconds",seconds},{"input_tokens",inputs},{"output_tokens",outputs},
+    json record={{"seconds",seconds},{"input_tokens",inputs},{"output_tokens",outputs},
             {"output_tokens_per_second",outputs/seconds},{"steps",steps},{"max_active",max_active},
             {"decode_batch_histogram",histogram},{"ttft_ms",percentiles(ttft)},{"inter_token_ms",percentiles(itl)},
-            {"peak_vram_mib",double(peak)/(1<<20)}};
+            {"peak_vram_mib",double(peak)/(1<<20)},{"decode80_steps",decode80_ms.size()},
+            {"decode80_seconds",std::accumulate(decode80_ms.begin(),decode80_ms.end(),0.0)/1000},
+            {"decode80_ms",percentiles(decode80_ms)}};
+    if (o.profile_moe && emit) record["moe_profile"]=std::move(moe_samples);
+    return record;
 }
 
 int main(int argc,char** argv) {
@@ -257,7 +286,7 @@ int main(int argc,char** argv) {
         auto requests=read_requests(file.is_open()?file:std::cin,o,model.c);
         if (requests.empty()) return 0;
         int seqs=std::min<size_t>(o.seqs,requests.size());
-        Engine engine(model,seqs,o.rows,o.context,o.fraction);
+        Engine engine(model,seqs,o.rows,o.context,o.fraction,o.decode_tile);
         if (!o.dump.empty()) fs::create_directories(o.dump);
         if (o.warmup) {
             std::vector<Request> warm;
@@ -273,7 +302,8 @@ int main(int argc,char** argv) {
             run(engine,model.c,o,warm,false,false);
         }
         json metrics={{"slots",engine.slots},{"kv_pages",engine.pages},{"page_size",page_size},
-                      {"max_batch_tokens",o.rows},{"context",o.context},{"requests",requests.size()},{"trials",json::array()}};
+                      {"max_batch_tokens",o.rows},{"context",o.context},{"requests",requests.size()},
+                      {"moe_decode80_tile_rows",o.decode_tile},{"profile_moe",o.profile_moe},{"trials",json::array()}};
         for (int trial=0;trial<o.repeat;++trial) {
             bool last=trial+1==o.repeat;
             auto record=run(engine,model.c,o,requests,last,last && !o.dump.empty());

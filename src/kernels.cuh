@@ -246,7 +246,7 @@ __global__ void route(const B* proj, int pitch, int experts, int top, int* count
     }
 }
 
-constexpr int tile_rows=16;
+template<int tile_rows>
 __global__ void tile_offsets(const int* counts, int* offsets, int experts) {
     int total=0;
     for (int e=0;e<experts;++e) {
@@ -255,6 +255,7 @@ __global__ void tile_offsets(const int* counts, int* offsets, int experts) {
     }
     offsets[experts]=total;
 }
+template<int tile_rows>
 __global__ void permute(const B* x,B* packed,const int* ids,int* within,const int* offsets,
                         int top,int hidden) {
     int n=blockIdx.x;
@@ -266,6 +267,7 @@ __global__ void permute(const B* x,B* packed,const int* ids,int* within,const in
 }
 
 // Build both sets of cuBLAS batch pointers without reading route counts on the host.
+template<int tile_rows>
 __global__ void expert_pointers(void** table, int tiles, const int* offsets, int experts,
                                 B* packed,B* gateup,B* activated,const B* w1,const B* w2,
                                 int hidden,int mid) {

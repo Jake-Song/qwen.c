@@ -1,5 +1,6 @@
 #include "kernels.cuh"
 #include <cublas_v2.h>
+#include <nvtx3/nvToolsExt.h>
 #include <algorithm>
 #include <climits>
 #include <cstring>
@@ -46,7 +47,7 @@ struct Blas {
         CUDA(cublasGemmEx(handle,CUBLAS_OP_T,CUBLAS_OP_N,out,rows,in,&one,w,CUDA_R_16BF,in,
              x,CUDA_R_16BF,in,&zero,y,CUDA_R_16BF,out,CUBLAS_COMPUTE_32F,CUBLAS_GEMM_DEFAULT));
     }
-    void tiles(void** ptrs,int count,int in,int out) {
+    void tiles(void** ptrs,int count,int tile_rows,int in,int out) {
         const float one=1,zero=0;
         CUDA(cublasGemmBatchedEx(handle,CUBLAS_OP_T,CUBLAS_OP_N,out,tile_rows,in,&one,
              ptrs,CUDA_R_16BF,in,ptrs+count,CUDA_R_16BF,in,&zero,ptrs+2*count,CUDA_R_16BF,out,
@@ -113,36 +114,56 @@ struct Layer {
     Device<B> router_shared,shared_down,expert_up,expert_down;
 };
 
-int tile_bound(int rows,int top,int experts) {
+int tile_bound(int rows,int top,int experts,int tile_rows) {
     return std::min(rows*top,ceildiv(rows*top,tile_rows)+experts-1);
 }
+
+class Event {
+    cudaEvent_t handle;
+public:
+    Event() { CUDA(cudaEventCreate(&handle)); }
+    ~Event() { cudaEventDestroy(handle); }
+    Event(const Event&)=delete;
+    Event& operator=(const Event&)=delete;
+    void record() { CUDA(cudaEventRecord(handle)); }
+    float until(const Event& end) const {
+        float ms;
+        CUDA(cudaEventElapsedTime(&ms,handle,end.handle));
+        return ms;
+    }
+};
+using ExpertEvents=std::array<Event,5>;
 } // namespace
 
 struct Engine::Impl {
     Config c;
     Blas blas;
-    int max_rows,max_seqs,page_stride,page_count,ff_pitch;
+    int max_rows,max_seqs,page_stride,page_count,ff_pitch,decode_tile;
     Device<B> embedding,head;
     Device<float> final_norm;
     std::vector<Layer> layers;
     Device<Row> rows;
     Device<Segment> segments;
     Device<Sample> samples;
-    Device<int> page_table,counts,offsets,expert,order,sampled;
+    Device<int> page_table,counts,offsets,expert,order,sampled,replay_order;
     Device<B> x,normed,proj,work,context,branch,packed,gateup,activated,shared_act,route_weights,logits;
     Device<float> delta_qk;
     Device<float2> gates;
     Device<void*> pointers;
     Device<Winner> winners;
 
-    Impl(const Checkpoint& model,int seqs,int max_tokens,int limit,double memory_fraction)
+    Impl(const Checkpoint& model,int seqs,int max_tokens,int limit,double memory_fraction,int decode_tile)
         : c(model.c),max_rows(max_tokens),max_seqs(std::min(seqs,max_tokens)),
-          page_stride(ceildiv(limit,page_size)),ff_pitch(ceildiv(c.experts+2*c.shared+1,8)*8) {
+          page_stride(ceildiv(limit,page_size)),ff_pitch(ceildiv(c.experts+2*c.shared+1,8)*8),
+          decode_tile(decode_tile) {
+        if (decode_tile!=8 && decode_tile!=16) throw std::runtime_error("decode tile must be 8 or 16");
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu,0));
         if (gpu.major<8) throw std::runtime_error("BF16 inference requires an Ampere or newer GPU (SM80+)");
-        const int max_tiles=tile_bound(max_rows,c.top,c.experts);
-        size_t packed_rows=size_t(max_tiles)*tile_rows;
+        const int tiles16=tile_bound(max_rows,c.top,c.experts,16);
+        const int tiles8=max_seqs>=80 ? tile_bound(80,c.top,c.experts,8) : 0;
+        const int max_tiles=std::max(tiles16,tiles8);
+        const size_t packed_rows=std::max(size_t(tiles16)*16,size_t(tiles8)*8);
         int largest_proj=std::max({ff_pitch,c.channels()+c.vwidth()+2*c.value_heads,2*(c.qwidth()+c.kvwidth())});
         if (size_t(max_rows)*std::max({largest_proj,c.hidden,c.shared})>INT_MAX ||
             packed_rows*std::max(c.hidden,2*c.intermediate)>INT_MAX)
@@ -247,28 +268,74 @@ struct Engine::Impl {
             c.heads,c.kv_heads,c.head_dim,page_stride);
         blas.linear(context.p,l.output_proj.p,branch.p,n,c.qwidth(),c.hidden);
     }
-    void moe(Layer& l,int n) {
-        int tiles=tile_bound(n,c.top,c.experts);
+    void route_experts(Layer& l,int n) {
         blas.linear(normed.p,l.router_shared.p,proj.p,n,c.hidden,ff_pitch);
         CUDA(cudaMemsetAsync(counts.p,0,c.experts*sizeof(int)));
         route<<<n,256>>>(proj.p,ff_pitch,c.experts,c.top,counts.p,expert.p,order.p,route_weights.p);
-        tile_offsets<<<1,1>>>(counts.p,offsets.p,c.experts);
-        permute<<<n*c.top,128>>>(normed.p,packed.p,expert.p,order.p,offsets.p,c.top,c.hidden);
-        expert_pointers<<<ceildiv(tiles,128),128>>>(pointers.p,tiles,offsets.p,c.experts,
+    }
+    template<int tile_rows,bool timed=false>
+    void routed_experts(Layer& l,int n,int* positions,ExpertEvents* events=nullptr) {
+        const int tiles=tile_bound(n,c.top,c.experts,tile_rows);
+        if constexpr (timed) (*events)[0].record();
+        tile_offsets<tile_rows><<<1,1>>>(counts.p,offsets.p,c.experts);
+        permute<tile_rows><<<n*c.top,128>>>(normed.p,packed.p,expert.p,positions,offsets.p,c.top,c.hidden);
+        expert_pointers<tile_rows><<<ceildiv(tiles,128),128>>>(pointers.p,tiles,offsets.p,c.experts,
             packed.p,gateup.p,activated.p,l.expert_up.p,l.expert_down.p,c.hidden,c.intermediate);
-        blas.tiles(pointers.p,tiles,c.hidden,2*c.intermediate);
+        if constexpr (timed) (*events)[1].record();
+        blas.tiles(pointers.p,tiles,tile_rows,c.hidden,2*c.intermediate);
+        if constexpr (timed) (*events)[2].record();
         swiglu<<<ceildiv(tiles*tile_rows*c.intermediate,256),256>>>(gateup.p,activated.p,
             tiles*tile_rows,c.intermediate,2*c.intermediate,0);
-        blas.tiles(pointers.p+3*tiles,tiles,c.intermediate,c.hidden);
+        if constexpr (timed) (*events)[3].record();
+        blas.tiles(pointers.p+3*tiles,tiles,tile_rows,c.intermediate,c.hidden);
+        if constexpr (timed) (*events)[4].record();
+    }
+    void finish_moe(Layer& l,int n) {
         swiglu<<<ceildiv(n*c.shared,256),256>>>(proj.p,shared_act.p,n,c.shared,ff_pitch,c.experts);
         blas.linear(shared_act.p,l.shared_down.p,branch.p,n,c.shared,c.hidden);
         combine<<<ceildiv(n*c.hidden,256),256>>>(x.p,packed.p,order.p,route_weights.p,branch.p,
             proj.p,ff_pitch,c.experts+2*c.shared,c.top,c.hidden,n*c.hidden);
     }
+    void selected_experts(Layer& l,int n,bool narrow) {
+        if (narrow) routed_experts<8>(l,n,order.p);
+        else routed_experts<16>(l,n,order.p);
+    }
+    template<int tile_rows>
+    void replay_experts(Layer& l,int n,ExpertEvents& events) {
+        // Permutation rewrites positions in place. Each replay gets the original route.
+        CUDA(cudaMemcpyAsync(replay_order.p,order.p,size_t(n)*c.top*sizeof(int),cudaMemcpyDeviceToDevice));
+        nvtxRangePushA(tile_rows==8 ? "moe_tile_8" : "moe_tile_16");
+        routed_experts<tile_rows,true>(l,n,replay_order.p,&events);
+        nvtxRangePop();
+    }
+    void profile_moe(Layer& l,int n,bool narrow,bool eight_first,MoeLayerProfile& result) {
+        if (!replay_order.p) replay_order.allocate(size_t(n)*c.top);
+        ExpertEvents tile8,tile16;
+        Event router_start,router_end,shared_start,shared_end;
+        router_start.record();
+        route_experts(l,n);
+        router_end.record();
+        if (eight_first) { replay_experts<8>(l,n,tile8); replay_experts<16>(l,n,tile16); }
+        else { replay_experts<16>(l,n,tile16); replay_experts<8>(l,n,tile8); }
+        // Recreate the configured result before updating the residual stream.
+        selected_experts(l,n,narrow);
+        shared_start.record();
+        finish_moe(l,n);
+        shared_end.record();
+        result.counts.resize(c.experts);
+        CUDA(cudaMemcpy(result.counts.data(),counts.p,c.experts*sizeof(int),cudaMemcpyDeviceToHost));
+        result.eight_first=eight_first;
+        result.router_ms=router_start.until(router_end);
+        result.shared_ms=shared_start.until(shared_end);
+        for (size_t i=0;i<result.tile8_ms.size();++i) {
+            result.tile8_ms[i]=tile8[i].until(tile8[i+1]);
+            result.tile16_ms[i]=tile16[i].until(tile16[i+1]);
+        }
+    }
 };
 
-Engine::Engine(const Checkpoint& model,int seqs,int max_rows,int limit,double fraction)
-    : impl(std::make_unique<Impl>(model,seqs,max_rows,limit,fraction)),
+Engine::Engine(const Checkpoint& model,int seqs,int max_rows,int limit,double fraction,int decode_tile)
+    : impl(std::make_unique<Impl>(model,seqs,max_rows,limit,fraction,decode_tile)),
       slots(impl->max_seqs),pages(impl->page_count) {}
 Engine::~Engine()=default;
 size_t Engine::used_memory() const {
@@ -278,10 +345,16 @@ void Engine::map_pages(int slot,const std::vector<int>& pages) {
     CUDA(cudaMemcpy(impl->page_table.p+size_t(slot)*impl->page_stride,pages.data(),
                     pages.size()*sizeof(int),cudaMemcpyHostToDevice));
 }
-std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump) {
+std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump,std::vector<MoeLayerProfile>* profile,
+                              bool eight_first) {
     auto& e=*impl;
     auto& c=e.c;
     int n=b.rows.size(),ns=b.segments.size(),outputs=b.samples.size();
+    const bool narrow=b.is_decode80() && e.decode_tile==8;
+    if (profile) {
+        if (!b.is_decode80()) throw std::logic_error("MoE replay requires 80 pure decode rows");
+        profile->resize(e.layers.size());
+    }
     e.rows.upload(b.rows.data(),n);
     e.segments.upload(b.segments.data(),ns);
     e.samples.upload(b.samples.data(),outputs);
@@ -292,7 +365,12 @@ std::vector<int> Engine::step(const Batch& b,std::vector<float>* dump) {
         if (c.full[i]) e.full_attention(l,n); else e.delta(l,n,ns);
         residual<<<ceildiv(n*c.hidden,256),256>>>(e.x.p,e.branch.p,n*c.hidden);
         norm<<<n,256>>>(e.x.p,l.post_norm.p,e.normed.p,c.hidden,c.eps);
-        e.moe(l,n);
+        if (profile) e.profile_moe(l,n,narrow,eight_first!=(i%2!=0),(*profile)[i]);
+        else {
+            e.route_experts(l,n);
+            e.selected_experts(l,n,narrow);
+            e.finish_moe(l,n);
+        }
     }
     std::vector<int> result(outputs);
     if (outputs) {

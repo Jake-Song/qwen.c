@@ -21,6 +21,9 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--binary", default="./qwen35")
+    parser.add_argument("--moe-decode-tile", type=int, choices=(8, 16))
+    parser.add_argument("--profile-moe", action="store_true",
+                        help="run one diagnostic trial with paired replays on real 80-request decode steps")
     args = parser.parse_args()
     rows = workload()
     expected = {r["id"]: r["max_new_tokens"] for r in rows}
@@ -32,9 +35,14 @@ def main():
         root = Path(tmp)
         requests, metrics = root / "requests.jsonl", root / "metrics.json"
         requests.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        repeats = 1 if args.profile_moe else 3
         cmd = [args.binary, "--model", args.model, "--input", str(requests), "--metrics", str(metrics),
                "--max-seqs", "80", "--max-batch-tokens", "2048", "--max-context", "4096",
-               "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", "3"]
+               "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", str(repeats)]
+        if args.moe_decode_tile is not None:
+            cmd.extend(["--moe-decode-tile", str(args.moe_decode_tile)])
+        if args.profile_moe:
+            cmd.append("--profile-moe")
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True)
         outputs = list(map(json.loads, proc.stdout.splitlines()))
         if Counter(r["id"] for r in outputs) != Counter(expected.keys()):
@@ -44,7 +52,7 @@ def main():
                 raise ValueError(f"Incorrect completion length for {r['id']}")
         report = json.loads(metrics.read_text())
         trials = report["trials"]
-        if len(trials) != 3 or any((t["input_tokens"], t["output_tokens"]) != counts for t in trials):
+        if len(trials) != repeats or any((t["input_tokens"], t["output_tokens"]) != counts for t in trials):
             raise ValueError("Incomplete benchmark trial")
         report["median_output_tokens_per_second"] = median(t["output_tokens_per_second"] for t in trials)
         report["workload"] = dict(sha256=digest, seed=0, temperature=0.6, ignore_eos=True, input_range=[100, 1024],

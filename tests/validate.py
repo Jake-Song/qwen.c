@@ -31,6 +31,25 @@ def check_sampling(binary, model, cases):
         raise AssertionError("Changing the sampling seed had no effect")
 
 
+def check_decode80_dispatch(binary, model, root):
+    # Three 80-row steps: all prefill, 79 decode + one new prompt, then all decode.
+    limits = [1] + [3] * 79 + [2]
+    requests = [dict(id=i, input_ids=[i + 1], max_new_tokens=n) for i, n in enumerate(limits)]
+    data = "".join(json.dumps(row) + "\n" for row in requests)
+    outputs = []
+    for tile in (16, 8):
+        metrics = root / f"decode80-{tile}.json"
+        cmd = [binary, "--model", str(model), "--max-seqs", "80", "--max-batch-tokens", "80",
+               "--max-context", "8", "--ignore-eos", "--moe-decode-tile", str(tile), "--metrics", str(metrics)]
+        proc = subprocess.run(cmd, input=data, text=True, stdout=subprocess.PIPE, check=True)
+        trial = json.loads(metrics.read_text())["trials"][0]
+        if trial["steps"] != 3 or trial["decode80_steps"] != 1 or trial["decode_batch_histogram"] != {"79": 1, "80": 1}:
+            raise AssertionError("Misclassified a mixed or single-token prefill batch as pure decode")
+        outputs.append({r["id"]: r["output_ids"] for r in map(json.loads, proc.stdout.splitlines())})
+    if outputs[0] != outputs[1] or [len(outputs[0][i]) for i in range(81)] != limits:
+        raise AssertionError("Unexpected output with a tightly sized MoE tile workspace")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", required=True, type=Path)
@@ -93,11 +112,13 @@ def main():
             if result != {0: ([stops[0]], "eos"), 1: ([stops[1]], "eos"), 2: ([], "length")}:
                 raise AssertionError(f"Unexpected EOS results: {result}")
             check_sampling(args.binary, args.model, cases)
+            check_decode80_dispatch(args.binary, args.model, tmp)
     report = dict(positions=len(rows), matches=sum(r["actual"] == r["expected"] for r in rows),
                   max_kl=max(r["kl"] for r in rows), rows=rows)
     report["passed"] = report["matches"] == len(rows) and report["max_kl"] <= 0.05
     if args.test_generation:
-        report["generation_checks"] = ["both_eos_ids", "zero_output_length", "slot_reuse", "per_request_seed"]
+        report["generation_checks"] = ["both_eos_ids", "zero_output_length", "slot_reuse", "per_request_seed",
+                                       "decode80_mixed_and_tight_workspace"]
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print({k: v for k, v in report.items() if k != "rows"})
     if not report["passed"]:
