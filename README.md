@@ -59,6 +59,56 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
   -d '{"model":"qwen35","messages":[{"role":"user","content":"하늘은 왜 파란가요?"}],"max_tokens":64,"stream":true,"stream_options":{"include_usage":true}}'
 ```
 
+Python (`openai` SDK):
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="unused")
+
+res = client.chat.completions.create(
+    model="qwen35",
+    messages=[{"role": "user", "content": "하늘은 왜 파란가요?"}],
+    max_tokens=64,
+    temperature=0,
+)
+print(res.choices[0].message.content)
+
+stream = client.chat.completions.create(
+    model="qwen35",
+    messages=[{"role": "user", "content": "하늘은 왜 파란가요?"}],
+    max_tokens=64,
+    stream=True,
+    stream_options={"include_usage": True},
+)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)
+```
+
+Python (표준 라이브러리 `urllib`):
+
+```python
+import json
+from urllib.request import Request, urlopen
+
+payload = {
+    "model": "qwen35",
+    "messages": [{"role": "user", "content": "하늘은 왜 파란가요?"}],
+    "max_tokens": 64,
+    "temperature": 0,
+}
+
+req = Request(
+    "http://127.0.0.1:8000/v1/chat/completions",
+    data=json.dumps(payload).encode(),
+    headers={"Content-Type": "application/json"},
+)
+with urlopen(req) as resp:
+    data = json.load(resp)
+print(data["choices"][0]["message"]["content"])
+```
+
 ## 벤치마크
 
 NVIDIA A100 PCIe 80 GB 한 장에서 256개 요청(입력 142,827토큰, 출력 133,966토큰)을 처리했을 때 출력 처리량 중앙값은 **815.88토큰/초**입니다. ([측정 조건과 결과](worklog.md) · [결과 JSON](benchmarks/a100-bf16.json) · [성능 분석](benchmarks/a100-bf16-performance.md))
