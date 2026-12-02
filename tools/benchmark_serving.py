@@ -5,71 +5,214 @@ import json
 import math
 import sys
 import time
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from http.client import HTTPException
 from itertools import pairwise
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
-def generate(url, model, prompt, max_tokens, timeout):
+@dataclass
+class Observation:
+    group: str
+    sent: float
+    dispatch_ms: float
+    status: int | None = None
+    error: str | None = None
+    arrivals: list[float] = field(default_factory=list)
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    elapsed_ms: float = 0
+
+
+def generate(url, model, case, scheduled, timeout):
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": case["prompt"]}],
+        "max_tokens": case["max_tokens"],
         "temperature": 0,
         "stream": True,
         "stream_options": {"include_usage": True},
     }
     request = Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
     started = time.perf_counter()
-    arrivals = []
-    completion_tokens = None
+    result = Observation(case["group"], started, (started - scheduled) * 1000)
+    usage = None
     finished = False
     try:
         with urlopen(request, timeout=timeout) as response:
+            result.status = response.status
             for raw in response:
                 if not raw.startswith(b"data:"):
                     continue
                 data = raw[5:].strip()
                 if data == b"[DONE]":
-                    if not finished or completion_tokens is None:
-                        raise ValueError("missing finish reason or completion token count")
-                    return completion_tokens, arrivals, (time.perf_counter() - started) * 1000
+                    if not finished or usage is None:
+                        raise ValueError("incomplete_stream")
+                    result.prompt_tokens = usage["prompt_tokens"]
+                    result.output_tokens = usage["completion_tokens"]
+                    break
                 chunk = json.loads(data)
                 if "error" in chunk:
-                    raise ValueError(chunk["error"])
+                    result.error = chunk["error"].get("code") or "stream_error"
+                    break
                 for choice in chunk["choices"]:
                     if choice["delta"].get("content"):
-                        arrivals.append((time.perf_counter() - started) * 1000)
+                        result.arrivals.append((time.perf_counter() - started) * 1000)
                     if choice.get("finish_reason") is not None:
                         finished = True
                 if chunk.get("usage"):
-                    completion_tokens = chunk["usage"]["completion_tokens"]
+                    usage = chunk["usage"]
+            else:
+                raise ValueError("incomplete_stream")
     except HTTPError as exc:
+        result.status = exc.code
         with exc:
-            raise ValueError(f"HTTP {exc.code}: {exc.read(512).decode(errors='replace')}") from exc
-    raise ValueError("stream ended before [DONE]")
+            try:
+                result.error = json.loads(exc.read())["error"]["code"] or f"http_{exc.code}"
+            except (KeyError, TypeError, ValueError):
+                result.error = f"http_{exc.code}"
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
+        result.error = str(exc) or type(exc).__name__
+    result.elapsed_ms = (time.perf_counter() - started) * 1000
+    return result
 
 
 def percentiles(values):
+    values = sorted(values)
     if not values:
         return None
-    values.sort()
     result = {}
-    for p in (50, 95):
+    for p in (50, 95, 99):
         index = (len(values) - 1) * p / 100
         low = math.floor(index)
         high = math.ceil(index)
-        result[f"p{p}"] = round(values[low] + (values[high] - values[low]) * (index - low), 2)
+        result[f"p{p}"] = round(values[low] + (values[high] - values[low]) * (index - low), 3)
     return result
+
+
+def summarize(rows):
+    ok = [r for r in rows if r.error is None]
+    rejected = sum(r.status == 429 for r in rows)
+    return {
+        "submitted": len(rows),
+        "completed": len(ok),
+        "failed": len(rows) - len(ok),
+        "http_429": rejected,
+        "http_429_fraction": rejected / len(rows),
+        "error_counts": dict(Counter(r.error for r in rows if r.error is not None)),
+        "prompt_tokens": percentiles(r.prompt_tokens for r in ok),
+        "output_tokens": sum(r.output_tokens for r in ok),
+        "client_dispatch_delay_ms": percentiles(r.dispatch_ms for r in rows),
+        "first_content_ms": percentiles(r.arrivals[0] for r in ok if r.arrivals),
+        "scheduled_to_first_content_ms": percentiles(
+            r.dispatch_ms + r.arrivals[0] for r in ok if r.arrivals
+        ),
+        "inter_content_chunk_ms": percentiles(b - a for r in ok for a, b in pairwise(r.arrivals)),
+        "end_to_end_ms": percentiles(r.elapsed_ms for r in ok),
+    }
+
+
+HISTOGRAMS = (
+    "qwen_queue_wait_seconds",
+    "qwen_time_to_first_token_seconds",
+    "qwen_inter_token_seconds",
+)
+
+
+def metrics_snapshot(url, timeout):
+    from prometheus_client.parser import text_string_to_metric_families
+
+    with urlopen(url, timeout=timeout) as response:
+        families = text_string_to_metric_families(response.read().decode())
+    values = {}
+    for family in families:
+        if family.name in HISTOGRAMS:
+            values[family.name] = {
+                s.labels["le"]: int(s.value) for s in family.samples if s.name.endswith("_bucket")
+            }
+        elif family.name == "qwen_rejected_requests":
+            values[family.name] = {
+                s.labels["reason"]: int(s.value)
+                for s in family.samples
+                if s.name.endswith("_total")
+            }
+        elif family.name in (
+            "qwen_free_pages",
+            "qwen_free_slots",
+            "qwen_requests_waiting",
+            "qwen_requests_running",
+        ):
+            values[family.name] = family.samples[0].value
+    return values
+
+
+def server_delta(before, after):
+    histograms = {}
+    for name in HISTOGRAMS:
+        counts = {k: v - before[name][k] for k, v in after[name].items()}
+        total = counts["+Inf"]
+        bounds = sorted((float(k), v) for k, v in counts.items())
+        quantiles = {}
+        for p in (50, 95, 99):
+            limit = next(
+                (k for k, v in bounds if total and v >= math.ceil(total * p / 100)), math.inf
+            )
+            quantiles[f"p{p}"] = round(limit * 1000, 3) if math.isfinite(limit) else None
+        histograms[name] = {
+            "count": total,
+            "upper_bound_ms": quantiles,
+            "cumulative_buckets_seconds": counts,
+        }
+
+    key = "qwen_rejected_requests"
+    return {
+        "histograms": histograms,
+        "rejections": {k: v - before.get(key, {}).get(k, 0) for k, v in after.get(key, {}).items()},
+        "gauges_before": {k: v for k, v in before.items() if isinstance(v, (float, int))},
+        "gauges_after": {k: v for k, v in after.items() if isinstance(v, (float, int))},
+    }
+
+
+def workload(args, parser):
+    if args.workload is None:
+        return [
+            {"group": "default", "prompt": prompt, "max_tokens": args.max_tokens}
+            for prompt in args.prompt or ["하늘은 왜 파란가요?"]
+        ]
+    try:
+        rows = [json.loads(line) for line in args.workload.read_text().splitlines() if line.strip()]
+        if not rows or any(
+            not isinstance(r, dict)
+            or not isinstance(r.get("group"), str)
+            or not r["group"]
+            or not isinstance(r.get("prompt"), str)
+            or not r["prompt"]
+            or type(r.get("max_tokens")) is not int
+            or r["max_tokens"] <= 0
+            for r in rows
+        ):
+            raise ValueError("expected nonempty group, prompt and positive max_tokens per row")
+        return rows
+    except (OSError, ValueError) as exc:
+        parser.error(f"invalid workload: {exc}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     parser.add_argument("--model", default="qwen35")
-    parser.add_argument("--prompt", action="append", help="repeat to cycle through prompt lengths")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--prompt", action="append", help="repeat to cycle through prompt lengths")
+    source.add_argument(
+        "--workload", type=Path, help="cycle through JSONL rows with group, prompt, max_tokens"
+    )
+    parser.add_argument(
+        "--metrics-url", help="scrape this server's /metrics before and after each run"
+    )
     parser.add_argument("--requests", type=int, default=16)
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--rate", type=float, help="target arrivals per second (default: burst)")
@@ -79,57 +222,44 @@ def main():
     for value in (args.requests, args.concurrency, args.max_tokens, args.timeout, args.rate):
         if value is not None and (value <= 0 or not math.isfinite(value)):
             parser.error("request count, concurrency, token cap, timeout and rate must be positive")
+    cases = workload(args, parser)
     url = args.base_url.rstrip("/") + "/chat/completions"
-    prompts = args.prompt or ["하늘은 왜 파란가요?"]
+    before = metrics_snapshot(args.metrics_url, args.timeout) if args.metrics_url else None
     pending = []
-    first_content, intervals, durations = [], [], []
-    tokens = 0
-    errors = 0
-    start = time.perf_counter()
     with ThreadPoolExecutor(args.concurrency) as pool:
+        start = time.perf_counter()
         for i in range(args.requests):
+            scheduled = start + i / args.rate if args.rate else start
             if args.rate:
-                time.sleep(max(0, start + i / args.rate - time.perf_counter()))
+                time.sleep(max(0, scheduled - time.perf_counter()))
             pending.append(
                 pool.submit(
-                    generate,
-                    url,
-                    args.model,
-                    prompts[i % len(prompts)],
-                    args.max_tokens,
-                    args.timeout,
+                    generate, url, args.model, cases[i % len(cases)], scheduled, args.timeout
                 )
             )
-        for future in pending:
-            try:
-                count, arrivals, elapsed = future.result()
-            except (OSError, HTTPException, ValueError, KeyError) as exc:
-                errors += 1
-                if errors == 1:
-                    print(f"First failed request: {exc}", file=sys.stderr)
-                continue
-            tokens += count
-            durations.append(elapsed)
-            if arrivals:
-                first_content.append(arrivals[0])
-                intervals.extend(b - a for a, b in pairwise(arrivals))
+        rows = [future.result() for future in pending]
     seconds = time.perf_counter() - start
-    print(
-        json.dumps(
-            {
-                "completed": len(durations),
-                "failed": errors,
-                "elapsed_seconds": round(seconds, 3),
-                "output_tokens": tokens,
-                "output_tokens_per_second": round(tokens / seconds, 2),
-                "first_content_ms": percentiles(first_content),
-                "inter_content_chunk_ms": percentiles(intervals),
-                "end_to_end_ms": percentiles(durations),
-            },
-            indent=2,
-        )
+    result = summarize(rows)
+    send_span = max(r.sent for r in rows) - min(r.sent for r in rows)
+    result.update(
+        {
+            "target_rps": args.rate,
+            "concurrency_limit": args.concurrency,
+            "dispatch_rps": round((len(rows) - 1) / send_span, 3) if send_span else None,
+            "elapsed_seconds": round(seconds, 3),
+            "output_tokens_per_second": round(result["output_tokens"] / seconds, 2),
+        }
     )
-    return int(errors > 0)
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row.group].append(row)
+    result["groups"] = {group: summarize(items) for group, items in groups.items()}
+    if before is not None:
+        result["server"] = server_delta(before, metrics_snapshot(args.metrics_url, args.timeout))
+    print(json.dumps(result, indent=2))
+    if result["failed"]:
+        print(f"Failed requests: {result['error_counts']}", file=sys.stderr)
+    return int(result["failed"] > 0)
 
 
 if __name__ == "__main__":

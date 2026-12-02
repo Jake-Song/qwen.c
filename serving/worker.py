@@ -98,6 +98,7 @@ class Worker:
         if not self.ready:
             raise ServiceError("model worker is unavailable")
         if len(self.requests) >= self.max_pending:
+            self.metrics.rejections.labels("overloaded").inc()
             raise ServiceError("server request limit reached", "overloaded", 429)
         request = Generation(self.stream_buffer)
         self.requests[request.id] = request
@@ -106,7 +107,7 @@ class Worker:
     async def submit(self, request, parameters):
         try:
             await self.process.stdin.drain()
-            self._send({"op": "submit", "id": request.id, **parameters})
+            self._send({"op": "submit", "id": request.id, **parameters, "report_queue_time": True})
             request.submitted = True
             await self.process.stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
@@ -150,6 +151,9 @@ class Worker:
             if key == self.stats_id and not self.stats_reply.done():
                 self.stats_reply.set_result(event)
             return
+        if kind == "admitted":
+            self.metrics.queue_time.observe(event["queue_seconds"])
+            return
 
         request = self.requests.get(key)
         if request is None or request.finished:
@@ -160,6 +164,8 @@ class Worker:
         elif kind == "error":
             code = event.get("code", "worker_error")
             status = {"invalid_request": 400, "queue_full": 429, "overloaded": 429}.get(code, 500)
+            if status == 429:
+                self.metrics.rejections.labels(code).inc()
             request.fail(ServiceError(event["message"], code, status))
         elif kind == "token":
             now = time.monotonic()

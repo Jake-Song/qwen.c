@@ -65,8 +65,8 @@ async def check_native(command):
                 return event
         raise AssertionError(f"worker exited before {kind} {ident}")
 
-    async def submit(ident, prompt, limit):
-        await send("submit", ident, input_ids=prompt, max_new_tokens=limit)
+    async def submit(ident, prompt, limit, **fields):
+        await send("submit", ident, input_ids=prompt, max_new_tokens=limit, **fields)
 
     try:
         ready = await until("ready")
@@ -88,10 +88,13 @@ async def check_native(command):
 
         await submit("invalid", [99], 10)
         assert (await until("error", "invalid"))["code"] == "invalid_request"
+        await submit("replacement", [1] * 19, 8, report_queue_time=True)
+        await until("accepted", "replacement")
+        await asyncio.sleep(0.02)
         await send("cancel", "a")
         assert (await until("finish", "a"))["reason"] == "cancelled"
+        assert (await until("admitted", "replacement"))["queue_seconds"] >= 0.01
         # Prefill spans several steps in the freed slot while b keeps decoding.
-        await submit("replacement", [1] * 19, 8)
         assert (await until("finish", "replacement"))["reason"] == "eos"
         tokens = [e["token"] for e in events if e["type"] == "token" and e["id"] == "replacement"]
         assert tokens == [2, 3, 4, 5], tokens
@@ -240,6 +243,18 @@ async def check_http(command):
         choices = [json.loads(item)["choices"][0] for item in data[:-2]]
         assert "".join(choice["delta"].get("content") or "" for choice in choices) == "한"
         assert choices[-1]["finish_reason"] == "stop"
+        _, metrics = await request(app, "/metrics")
+        assert "qwen_queue_wait_seconds_count 2.0" in metrics.decode().splitlines()
+        reserved = [app.state.worker.reserve() for _ in range(app.state.worker.max_pending)]
+        try:
+            assert (await request(app, chat, prompt("short", 1)))[0] == 429
+        finally:
+            for job in reserved:
+                app.state.worker.release(job)
+        _, metrics = await request(app, "/metrics")
+        assert (
+            'qwen_rejected_requests_total{reason="overloaded"} 1.0' in metrics.decode().splitlines()
+        )
         assert (await request(app, chat, prompt("long", 257)))[0] in (400, 422)
 
         async def disconnect(chunk, inbound):

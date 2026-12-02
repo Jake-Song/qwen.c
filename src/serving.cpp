@@ -1,6 +1,7 @@
 #include "scheduler.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <deque>
 #include <iostream>
 #include <poll.h>
@@ -19,15 +20,28 @@ void finish(const json& id, const char* reason) {
 }
 
 class Worker {
+    using Clock = std::chrono::steady_clock;
+    struct Waiting {
+        Request request;
+        Clock::time_point queued_at;
+        bool report_queue_time;
+    };
     Engine& engine;
     const Config& config;
     const Options& options;
     Scheduler scheduler;
-    std::deque<Request> waiting;
+    std::deque<Waiting> waiting;
 
     void admit_waiting() {
-        while (!waiting.empty() && scheduler.can_admit(waiting.front())) {
-            scheduler.admit(std::move(waiting.front()));
+        while (!waiting.empty() && scheduler.can_admit(waiting.front().request)) {
+            auto& next = waiting.front();
+            if (next.report_queue_time) {
+                std::chrono::duration<double> elapsed = Clock::now() - next.queued_at;
+                emit({{"type", "admitted"},
+                      {"id", next.request.id},
+                      {"queue_seconds", elapsed.count()}});
+            }
+            scheduler.admit(std::move(next.request));
             waiting.pop_front();
         }
     }
@@ -63,7 +77,7 @@ public:
             }
 
             auto pending = std::find_if(waiting.begin(), waiting.end(),
-                                        [&](const Request& r) { return r.id == id; });
+                                        [&](const Waiting& w) { return w.request.id == id; });
             if (op == "cancel") {
                 if (pending != waiting.end())
                     waiting.erase(pending);
@@ -83,9 +97,10 @@ public:
                     return;
                 }
 
+                bool report = command.value("report_queue_time", false);
                 emit({{"type", "accepted"}, {"id", id}});
                 if (r.limit)
-                    waiting.push_back(std::move(r));
+                    waiting.push_back({std::move(r), Clock::now(), report});
                 else
                     finish(id, "length");
             } else {
