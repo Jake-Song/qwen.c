@@ -1,0 +1,356 @@
+{
+  "date_kst": "2026-12-03",
+  "start_utc": "2026-12-02T15:47:41Z",
+  "end_utc": "2026-12-02T15:56:33Z",
+  "provider": "Vast.ai",
+  "gpu": "NVIDIA A100 80GB PCIe",
+  "gpu_memory_mib": 81920,
+  "driver": "615.71.09",
+  "nvcc": "12.8.93",
+  "build": "make -j4, SM80, CUDA 12.8.1 devel Ubuntu 22.04",
+  "checkpoint": "Qwen/Qwen3.5-35B-A3B",
+  "checkpoint_revision": "59d61f3ce65a6d9863b86d2e96597125219dc754",
+  "checkpoint_shards_verified_sha256": 14,
+  "precision": "BF16",
+  "public_native_baseline_commit": "389f8df2a97ebdf73dec4d7fdf4698022f845031",
+  "local_baseline_commit": "c6874a252ab0495a680576d40ad08765cb2fb84c",
+  "engine_cu_sha256": {
+    "baseline": "03e906e85853c57575ec76be22abdac7f33effe51f9e6a2bc7dec49bc5e43ded",
+    "changed": "c9d97b79407882964e2caeafda1bde2a8ac2264c6020e114759df89baadebb37"
+  },
+  "binary_sha256": {
+    "baseline": "e5c2c7504c22e2c70111e419ab0b82c3cb1249b4fd28b5c617e26f9e2e00bd54",
+    "changed": "bb8d9a449d43137f6c65021460c00ba231b4ef54191a462114843850222f3539"
+  },
+  "common_cli_args": [
+    "--moe-exact-tiles",
+    "--max-context",
+    "4096",
+    "--memory-fraction",
+    "0.94",
+    "--ignore-eos",
+    "--seed",
+    "0"
+  ],
+  "input_jsonl_sha256": {
+    "public-validation.jsonl": "a6f75cd2fb36838ecc43e25fea527dc2b4c64e8e17d05202666c19daf82892d6",
+    "synthetic-single.jsonl": "0699cc5438e21af3242c368f15e228358f45cdfbc655b009b45f4a126d87b62a",
+    "synthetic-256.jsonl": "612840d7a715fb2882a894affada4c68e1d10bc975b21c199cdc6928a7ba79fb"
+  },
+  "correctness_and_transfers": {
+    "profiler": "Count of 4-byte device-to-host copies over each process from the CUDA 12.8 CUPTI cupti_trace_injection sample.",
+    "max_batch_tokens": 32,
+    "temperature": 0,
+    "prompt_lengths": [
+      1,
+      24,
+      47,
+      281,
+      16
+    ],
+    "positions_per_prompt": [
+      8,
+      3,
+      5,
+      4,
+      3
+    ],
+    "one_token_prompt": {
+      "input_ids": [
+        9707
+      ],
+      "teacher_ids": [
+        271,
+        39,
+        420,
+        53,
+        32,
+        65,
+        66,
+        67
+      ]
+    },
+    "other_prompts": "tests/bf16_cases.json fixed token histories",
+    "vocabulary": 248320,
+    "cases_by_max_seqs": {
+      "1": {
+        "steps": 32,
+        "single_row_prefill_steps": 1,
+        "single_row_decode_steps": 18,
+        "mixed_steps": 0,
+        "DtoH_4byte_activity_records": {
+          "baseline": 1303,
+          "changed": 543
+        },
+        "DtoH_4byte_to_pinned_host": {
+          "baseline": 1280,
+          "changed": 520
+        },
+        "DtoH_4byte_records_removed": 760,
+        "removed_per_single_row_step": 40,
+        "bit_identical_full_vocab_logit_positions": 23,
+        "hf_reference_top1_matches": 15,
+        "hf_reference_positions": 15,
+        "identical_logit_sha256_by_prompt": [
+          "ab5398c316d135bbaa695e096c37a79229f9beee686533a4eba041880d5d6a48",
+          "5442b4cd488db7ab6b2601e4e53c488ee74a36c3c342f816ce8543c3e0828c0b",
+          "af490dcb631d40613de942c21bfabfddd61764c2153e5e99eda2bbd0966b8f4d",
+          "cd111f542e8f583fb8e443d1953e56789a2684fb4ae20dbf716643a1c47a5949",
+          "a7ae288c0ade7bdc7d1b23226764f5d67b1306522e1a95441ee42bb8ee761c85"
+        ]
+      },
+      "2": {
+        "steps": 20,
+        "single_row_prefill_steps": 0,
+        "single_row_decode_steps": 0,
+        "mixed_steps": 4,
+        "DtoH_4byte_activity_records": {
+          "baseline": 803,
+          "changed": 803
+        },
+        "DtoH_4byte_to_pinned_host": {
+          "baseline": 800,
+          "changed": 800
+        },
+        "DtoH_4byte_records_removed": 0,
+        "removed_per_single_row_step": null,
+        "bit_identical_full_vocab_logit_positions": 23,
+        "hf_reference_top1_matches": 15,
+        "hf_reference_positions": 15,
+        "identical_logit_sha256_by_prompt": [
+          "39ccf105f1f175c9daf0515ca223b701ef669ab56f7108483d8f4f6bcd0798cf",
+          "472718b44599b26f8720d2ca915fe0fe3be98a945d3b9b21bdb2697c705c4530",
+          "8e82e96a648d688c5e6b06ea62273ca48d7dd3c2232798b091e724b91da72eda",
+          "97ce1f11d0a41b623e770cb33707ba03d40c32161301b148470daf21f230b878",
+          "bfec292a0e3243783a60e999124057eb49d9d256091a7caa62ac5c9438433a44"
+        ]
+      }
+    }
+  },
+  "single_request": {
+    "max_seqs": 1,
+    "max_batch_tokens": 2048,
+    "temperature": 0,
+    "input_generator": "One Python random.Random(0) draws randint(0, 10000) for each token of the 128-, 1024-, and 3072-token prompts in that order.",
+    "new_tokens_per_request": 129,
+    "pure_decode_steps_per_request": 128,
+    "process_order": [
+      "baseline",
+      "changed",
+      "changed",
+      "baseline"
+    ],
+    "warmup": "Each process used --warmup and --repeat 4. The first complete trial in each process was excluded.",
+    "timing": "Per-prompt percentiles of engine.step wall time for the 128 pure decode steps. Report the median of the six included trial percentiles for each variant. Trial percentile arrays follow execution order within each variant.",
+    "emitted_token_ids_identical_in_all_four_blocks": true,
+    "output_ids_sha256": "8f74f051187b9d0f929859314eebdc78d0381f7d40ab0705910617b828c37aee",
+    "by_prompt_length": {
+      "128": {
+        "baseline": {
+          "p50_ms": 10.458228,
+          "p95_ms": 10.753868,
+          "trial_p50_ms": [
+            10.482742,
+            10.481059,
+            10.472242,
+            10.444215,
+            10.4259,
+            10.441455
+          ],
+          "trial_p95_ms": [
+            10.772781,
+            10.817193,
+            10.791467,
+            10.734955,
+            10.723231,
+            10.733374
+          ]
+        },
+        "changed": {
+          "p50_ms": 9.983835,
+          "p95_ms": 10.291236,
+          "trial_p50_ms": [
+            9.949599,
+            9.950477,
+            9.949905,
+            10.020233,
+            10.02377,
+            10.017192
+          ],
+          "trial_p95_ms": [
+            10.253323,
+            10.259383,
+            10.255031,
+            10.324657,
+            10.323089,
+            10.328821
+          ]
+        },
+        "p50_latency_reduction_pct": 4.536
+      },
+      "1024": {
+        "baseline": {
+          "p50_ms": 15.169528,
+          "p95_ms": 15.454637,
+          "trial_p50_ms": [
+            15.172481,
+            15.166575,
+            15.189027,
+            15.135656,
+            15.197093,
+            15.143826
+          ],
+          "trial_p95_ms": [
+            15.464715,
+            15.471097,
+            15.470066,
+            15.435517,
+            15.444558,
+            15.419412
+          ]
+        },
+        "changed": {
+          "p50_ms": 14.673918,
+          "p95_ms": 14.970167,
+          "trial_p50_ms": [
+            14.631352,
+            14.639032,
+            14.637063,
+            14.710778,
+            14.708804,
+            14.715557
+          ],
+          "trial_p95_ms": [
+            14.930163,
+            14.930576,
+            14.936108,
+            15.007258,
+            15.010123,
+            15.004227
+          ]
+        },
+        "p50_latency_reduction_pct": 3.267
+      },
+      "3072": {
+        "baseline": {
+          "p50_ms": 25.870184,
+          "p95_ms": 26.165224,
+          "trial_p50_ms": [
+            25.905867,
+            25.900883,
+            25.890718,
+            25.849319,
+            25.84145,
+            25.84965
+          ],
+          "trial_p95_ms": [
+            26.197068,
+            26.200056,
+            26.183328,
+            26.147121,
+            26.138525,
+            26.131675
+          ]
+        },
+        "changed": {
+          "p50_ms": 25.392026,
+          "p95_ms": 25.691215,
+          "trial_p50_ms": [
+            25.356498,
+            25.357605,
+            25.355787,
+            25.427322,
+            25.433288,
+            25.426446
+          ],
+          "trial_p95_ms": [
+            25.655876,
+            25.635412,
+            25.654156,
+            25.731443,
+            25.726554,
+            25.738404
+          ]
+        },
+        "p50_latency_reduction_pct": 1.848
+      }
+    }
+  },
+  "batch_workload": {
+    "workload": "tools/benchmark.py workload()",
+    "workload_sha256": "199c6f016a1bff739fe399ef430e2e67b723ccc922222a34259e5aaa10a10243",
+    "requests": 256,
+    "input_tokens": 142827,
+    "output_tokens": 133966,
+    "steps": 2364,
+    "max_seqs": 80,
+    "max_batch_tokens": 2048,
+    "temperature": 0.6,
+    "warmup": true,
+    "trials_per_variant": 1,
+    "process_order": [
+      "baseline",
+      "changed"
+    ],
+    "results": {
+      "baseline": {
+        "seconds": 151.787365399,
+        "output_tokens_per_second": 882.5899286666358,
+        "kv_pages": 14119,
+        "output_ids_sha256": "7d00d1a398c8869d73718bd5d513ae49b48861c1916f971b59e898b1615a2821",
+        "step_groups": {
+          "pure_prefill": {
+            "steps": 1,
+            "wall_seconds": 0.337589,
+            "p50_ms": 337.588678
+          },
+          "mixed": {
+            "steps": 187,
+            "wall_seconds": 36.27905,
+            "p50_ms": 181.597287
+          },
+          "single_row_pure_decode": {
+            "steps": 118,
+            "wall_seconds": 2.243226,
+            "p50_ms": 18.943898
+          },
+          "other_pure_decode": {
+            "steps": 2058,
+            "wall_seconds": 112.884395,
+            "p50_ms": 63.906022
+          }
+        }
+      },
+      "changed": {
+        "seconds": 151.730146322,
+        "output_tokens_per_second": 882.9227628615007,
+        "kv_pages": 14119,
+        "output_ids_sha256": "7d00d1a398c8869d73718bd5d513ae49b48861c1916f971b59e898b1615a2821",
+        "step_groups": {
+          "pure_prefill": {
+            "steps": 1,
+            "wall_seconds": 0.3411,
+            "p50_ms": 341.100065
+          },
+          "mixed": {
+            "steps": 187,
+            "wall_seconds": 36.264174,
+            "p50_ms": 181.425903
+          },
+          "single_row_pure_decode": {
+            "steps": 118,
+            "wall_seconds": 2.18411,
+            "p50_ms": 18.432427
+          },
+          "other_pure_decode": {
+            "steps": 2058,
+            "wall_seconds": 112.901359,
+            "p50_ms": 63.832062
+          }
+        }
+      }
+    },
+    "same_output_ids": true,
+    "throughput_change_pct": 0.038
+  }
+}

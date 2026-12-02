@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--binary", default="./qwen35")
     parser.add_argument("--moe-decode-tile", type=int, choices=(8, 16))
     parser.add_argument("--moe-exact-tiles", action="store_true",
-                        help="launch only routed expert tiles; the host reads the tile count once per layer")
+                        help="launch only routed expert tiles, reading the count from the GPU for multi-row steps")
     parser.add_argument("--profile-moe", action="store_true",
                         help="run one diagnostic trial with paired replays on real 80-request decode steps")
     parser.add_argument("--profile-phases", action="store_true",

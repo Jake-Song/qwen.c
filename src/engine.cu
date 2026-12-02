@@ -390,8 +390,8 @@ struct Engine::Impl {
             (*events)[0].record();
         tile_offsets<tile_rows><<<1, 1>>>(counts.p, offsets.p, c.experts);
 
-        if (exact_tiles) {
-            // Launch only the tiles that hold routed rows instead of the worst-case bound.
+        // One row selects distinct experts, so its tile bound is already exact.
+        if (exact_tiles && n > 1) {
             CUDA(
                 cudaMemcpy(host_tiles, offsets.p + c.experts, sizeof(int), cudaMemcpyDeviceToHost));
             tiles = *host_tiles;
