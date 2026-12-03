@@ -175,6 +175,23 @@ public:
     }
 };
 using ExpertEvents = std::array<Event, 5>;
+
+using AttentionKernel = void (*)(const B*, const B*, const Row*, const int*, const B*, B*, float*,
+                                 float2*, int, int, int);
+AttentionKernel attention_kernel(int head_dim) {
+    switch (head_dim) {
+    case 32:
+        return attention<32>;
+    case 64:
+        return attention<64>;
+    case 128:
+        return attention<128>;
+    case 256:
+        return attention<256>;
+    }
+
+    throw std::runtime_error("full attention supports head_dim 32, 64, 128 or 256");
+}
 } // namespace
 
 struct Engine::Impl {
@@ -197,6 +214,13 @@ struct Engine::Impl {
     // Multi-row exact-tile batches read the routed tile count before the expert GEMMs.
     bool exact_tiles;
     int* host_tiles = nullptr;
+    // Full attention splits each row's key tiles into `attention_splits` ranges of
+    // `attention_span` tiles when the step has too few (row, KV head) pairs to fill the GPU.
+    AttentionKernel attend;
+    int attention_target = 0, attention_splits = 1, attention_span = 1;
+    size_t attention_slots = 0;
+    Device<float> attention_partial;
+    Device<float2> attention_stats;
     // Start, after embedding, after each layer's mixer and MoE, after the head.
     std::unique_ptr<Event[]> phase_events;
 
@@ -220,6 +244,18 @@ struct Engine::Impl {
         if (size_t(max_rows) * std::max({largest_proj, c.hidden, c.shared}) > INT_MAX ||
             packed_rows * std::max(c.hidden, 2 * c.intermediate) > INT_MAX)
             throw std::runtime_error("batch exceeds kernel index range");
+
+        const int group = c.heads / c.kv_heads;
+        attend = attention_kernel(c.head_dim);
+
+        if (group > attention_max_group)
+            throw std::runtime_error("full attention supports at most 8 query heads per KV head");
+
+        // Aim for about two waves of attention blocks; partial outputs cover twice that many.
+        int resident = 0;
+        CUDA(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident, attend, 32 * group, 0));
+        attention_target = 2 * std::max(1, resident) * gpu.multiProcessorCount;
+        attention_slots = 2 * size_t(attention_target);
 
         Reader reader(model);
         std::string base = "model.language_model.";
@@ -290,6 +326,8 @@ struct Engine::Impl {
         pointers.allocate(6 * max_tiles);
         logits.allocate(size_t(max_seqs) * c.vocab);
         winners.allocate(size_t(max_seqs) * ceildiv(c.vocab, sample_tile));
+        attention_partial.allocate(attention_slots * group * c.head_dim);
+        attention_stats.allocate(attention_slots * group);
         sampled.allocate(max_seqs);
         page_table.allocate(size_t(max_seqs) * page_stride);
         CUDA(cudaMallocHost(&host_tiles, sizeof(int)));
@@ -360,14 +398,48 @@ struct Engine::Impl {
                                                     c.eps);
         blas.linear(context.p, l.output_proj.p, branch.p, n, c.vwidth(), c.hidden);
     }
+    // Split key tiles only when (row, KV head) pairs alone cannot fill the GPU. Each split then
+    // covers about total / target tiles, and the longest row decides the split count.
+    void plan_attention(const std::vector<Row>& batch) {
+        long long tiles = 0;
+        int longest = 0;
+
+        for (const auto& r : batch) {
+            int t = r.pos / attention_tile + 1;
+            tiles += t;
+            longest = std::max(longest, t);
+        }
+
+        const size_t pairs = batch.size() * size_t(c.kv_heads);
+        attention_splits = 1;
+        attention_span = longest;
+
+        if (pairs < size_t(attention_target)) {
+            attention_span = int(std::max(1LL, (tiles * c.kv_heads + attention_target - 1) /
+                                                   attention_target));
+            attention_splits = ceildiv(longest, attention_span);
+
+            if (pairs * attention_splits > attention_slots) {
+                attention_splits = int(attention_slots / pairs);
+                attention_span = ceildiv(longest, attention_splits);
+            }
+        }
+    }
     void full_attention(Layer& l, int n) {
+        const int group = c.heads / c.kv_heads;
         blas.linear(normed.p, l.input_proj.p, proj.p, n, c.hidden, 2 * (c.qwidth() + c.kvwidth()));
         prepare_attention<<<dim3(n, c.heads + c.kv_heads), 256>>>(
             proj.p, rows.p, page_table.p, l.q_norm.p, l.k_norm.p, work.p, l.kv.p, c.heads,
             c.kv_heads, c.head_dim, c.rotary_dim, c.theta, c.eps, page_stride);
-        attention<<<dim3(n, c.heads), 256>>>(work.p, proj.p, rows.p, page_table.p, l.kv.p,
-                                             context.p, c.heads, c.kv_heads, c.head_dim,
-                                             page_stride);
+        attend<<<dim3(n, c.kv_heads, attention_splits), 32 * group>>>(
+            work.p, proj.p, rows.p, page_table.p, l.kv.p, context.p, attention_partial.p,
+            attention_stats.p, c.kv_heads, page_stride, attention_span);
+
+        if (attention_splits > 1)
+            merge_attention<<<dim3(n, c.heads), c.head_dim>>>(
+                attention_partial.p, attention_stats.p, proj.p, rows.p, context.p, c.kv_heads,
+                group, attention_splits, attention_span);
+
         blas.linear(context.p, l.output_proj.p, branch.p, n, c.qwidth(), c.hidden);
     }
     void route_experts(Layer& l, int n) {
@@ -469,6 +541,7 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
     e.rows.upload(b.rows.data(), n);
     e.segments.upload(b.segments.data(), ns);
     e.samples.upload(b.samples.data(), outputs);
+    e.plan_attention(b.rows);
     const size_t layer_count = e.layers.size();
     Event* marks = nullptr;
     std::chrono::steady_clock::time_point issue_start, issue_end;
