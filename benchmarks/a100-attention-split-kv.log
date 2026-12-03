@@ -1,0 +1,198 @@
+=== progress (UTC; the first 35B attempt failed because only metadata had been downloaded)
+=== 08:07:07 setup
+=== 08:07:22 download-start
+=== 08:07:22 build
+-rwxr-xr-x 1 root root 2172376 Dec  3 08:07 new/qwen35
+-rwxr-xr-x 1 root root 1950560 Dec  3 08:07 old/qwen35
+=== 08:07:29 kernel-test
+=== 08:07:49 tiny
+tiny old exit 0
+tiny new exit 0
+=== 08:08:12 wait-download
+0
+23M	model
+=== 08:08:13 full-reference
+full-ref exit 1
+=== 08:08:17 full-validate-new
+full new exit 1
+=== 08:08:17 full-validate-old
+full old exit 1
+=== 08:08:17 phases-new
+phases new exit 1
+=== 08:08:17 phases-old
+phases old exit 1
+=== 08:08:18 done
+=== 08:09:06 download2-start
+download2 exit 0
+67G	model
+=== 08:11:52 full-reference
+full-ref exit 0
+=== 08:12:22 full-validate-new
+full new exit 1
+=== 08:12:50 full-validate-old
+full old exit 0
+=== 08:13:18 phases-new
+phases new exit 0
+=== 08:15:26 phases-old
+phases old exit 0
+=== 08:18:14 done35
+=== 08:18:17 debug-validate
+dbg exit 1
+=== 08:18:45 debug-done
+=== environment
+name, memory.total [MiB], driver_version, clocks.max.sm [MHz], clocks.max.memory [MHz]
+NVIDIA A100 80GB PCIe, 81920 MiB, 610.57.04, 1410 MHz, 1512 MHz
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+g++ (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0
+torch 2.8.0+cu128 transformers 5.22.2
+8cdab575ca19f1fb4a7b710f47231c8032d90e4cf6fabe451d7751011150b9c1  old/src/kernels.cuh
+542f6fd1defb7177875480ef623644770428bf89a362fe497cb1ca852883cdaf  old/src/engine.cu
+dd1b926bfba8ac73b7d9ef71fc5c440011606c4d17424f64c30b684034ee103d  new/src/kernels.cuh
+fcc1e46a4ec1843b1c181de8c027bc0fed4899156ab9eeb5831c7b4f4f4045df  new/src/engine.cu
+=== kernel test
+GPU NVIDIA A100 80GB PCIe, SM80, 128 SMs, L2 40 MB
+resident blocks/SM 3 -> target 768
+resident blocks/SM 25 -> target 6400
+full  decode80   rows  80 | old: max 0.49 tol, mean |err| 1.01e-08 | new (6 plans, engine splits 9 span 8): max 0.63 tol, over 0, nonfinite 0, mean |err| 3.18e-08  PASS
+full  single3071 rows   1 | old: max 0.20 tol, mean |err| 7.70e-09 | new (6 plans, engine splits 96 span 1): max 0.20 tol, over 0, nonfinite 0, mean |err| 1.94e-09  PASS
+full  mixed      rows 705 | old: max 0.79 tol, mean |err| 3.92e-08 | new (6 plans, engine splits 1 span 54): max 0.72 tol, over 0, nonfinite 0, mean |err| 3.72e-08  PASS
+tiny  decode80   rows  80 | old: max 0.09 tol, mean |err| 9.37e-10 | new (6 plans, engine splits 64 span 1): max 0.40 tol, over 0, nonfinite 0, mean |err| 1.73e-08  PASS
+tiny  single3071 rows   1 | old: max 0.00 tol, mean |err| 0.00e+00 | new (6 plans, engine splits 96 span 1): max 0.00 tol, over 0, nonfinite 0, mean |err| 0.00e+00  PASS
+tiny  mixed      rows 705 | old: max 0.62 tol, mean |err| 1.50e-07 | new (6 plans, engine splits 9 span 6): max 0.62 tol, over 0, nonfinite 0, mean |err| 3.00e-08  PASS
+ALL PASS
+case                               rows    old ms    new ms speedup     KV MB  new GB/s plan
+decode80 ctx 1-1719 (mean 860)       80    1.8281    0.2060    8.9x     139.1       675 splits 9 span 6 (5.4 TFLOP/s)
+decode80 ctx 2048                    80    2.7871    0.4526    6.2x     335.5       741 splits 5 span 14 (5.9 TFLOP/s)
+decode16 ctx 1024                    16    0.6791    0.0744    9.1x      33.6       451 splits 16 span 2 (3.6 TFLOP/s)
+single ctx 128                        1    0.0776    0.0204    3.8x       0.3        13 splits 4 span 1 (0.1 TFLOP/s)
+single ctx 1024                       1    0.5496    0.0258   21.3x       2.1        81 splits 32 span 1 (0.7 TFLOP/s)
+single ctx 3072                       1    1.6341    0.0394   41.4x       6.3       160 splits 96 span 1 (1.3 TFLOP/s)
+single ctx 8192                       1    4.3769    0.0800   54.7x      16.8       210 splits 256 span 1 (1.7 TFLOP/s)
+prefill 2048 rows                  2048   24.5272    4.5046    5.4x       4.2         1 splits 1 span 64 (7.6 TFLOP/s)
+exit 0
+=== tiny reference
+[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.
+[transformers] `chunk_gated_delta_rule` is falling back to its reference PyTorch implementation because `flash-linear-attention` is not installed. This is correct but much slower; install `flash-linear-attention` for the optimized kernel.
+=== tiny old
+Host checkpoint and JSONL checks passed
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 3 KV pages
+Trial 1: 14 tokens in 0.317514823 s (44.092429662724754 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 6 KV pages
+Trial 1: 14 tokens in 0.190291006 s (73.57152760020618 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 6 KV pages
+Trial 1: 14 tokens in 0.190299156 s (73.5683767299525 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 8 KV pages
+Trial 1: 2 tokens in 0.254206401 s (7.867622499403545 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 8 KV pages
+Trial 1: 12 tokens in 0.207609002 s (57.80096182919853 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 16 KV pages
+Trial 1: 12 tokens in 0.263108579 s (45.6085470325922 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 16 KV pages
+Trial 1: 12 tokens in 0.195265095 s (61.45491594388644 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 80 KV pages
+Trial 1: 240 tokens in 0.272665344 s (880.1998687445956 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 80 KV pages, exact MoE tiles
+Trial 1: 240 tokens in 0.179199462 s (1339.2897351444058 tok/s)
+{'positions': 42, 'matches': 42, 'max_kl': 2.9456050637401523e-07, 'passed': True, 'generation_checks': ['both_eos_ids', 'zero_output_length', 'slot_reuse', 'per_request_seed', 'decode80_mixed_and_tight_workspace']}
+=== tiny new
+Host checkpoint and JSONL checks passed
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 3 KV pages
+Trial 1: 14 tokens in 0.192706816 s (72.64922066897726 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 6 KV pages
+Trial 1: 14 tokens in 0.192020351 s (72.90893869889864 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 6 KV pages
+Trial 1: 14 tokens in 0.254785809 s (54.94811526178839 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 8 KV pages
+Trial 1: 2 tokens in 0.183280439 s (10.912239248837679 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 8 KV pages
+Trial 1: 12 tokens in 0.194323514 s (61.75269144216896 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 16 KV pages
+Trial 1: 12 tokens in 0.344744923 s (34.8083443711802 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 16 KV pages
+Trial 1: 12 tokens in 0.189370734 s (63.3677641023454 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 80 KV pages
+Trial 1: 240 tokens in 0.184296828 s (1302.2470468129816 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 80 KV pages, exact MoE tiles
+Trial 1: 240 tokens in 0.232285371 s (1033.2118590455702 tok/s)
+{'positions': 42, 'matches': 42, 'max_kl': 2.9456050637401523e-07, 'passed': True, 'generation_checks': ['both_eos_ids', 'zero_output_length', 'slot_reuse', 'per_request_seed', 'decode80_mixed_and_tight_workspace']}
+=== 35B weights
+✓ Downloaded
+  path: /root/work/model
+=== 35B validate new
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 19 KV pages
+Trial 1: 15 tokens in 0.543234154 s (27.61240229383663 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.438425044 s (34.213373996947126 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.506205243 s (29.632249383872935 tok/s)
+{'positions': 45, 'matches': 45, 'max_kl': 0.1549501148236819, 'passed': False}
+=== 35B validate old
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 19 KV pages
+Trial 1: 15 tokens in 0.523165243 s (28.67162947214366 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.731272352 s (20.51219351993223 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.519417439 s (28.8785067149045 tok/s)
+{'positions': 45, 'matches': 45, 'max_kl': 0.013547439985458485, 'passed': True}
+=== phases new
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 13872 KV pages, exact MoE tiles
+Trial 1: 133966 tokens in 119.274673216 s (1123.1722241434677 tok/s)
+1123.17 output tokens/s
+  decode     994 steps    28.61 s  p50    27.29 ms  decode  25184  prefill      0  gpu delta_net=5.00 embed=0.01 full_attention=1.69 head_and_sampling=0.72 moe_after_delta_net=15.51 moe_after_full_attention=5.37 total=28.30  host_enqueue=26.45 (p50 26.08 ms, 0.958 of gpu)
+  decode80  1182 steps    61.89 s  p50    48.72 ms  decode  94560  prefill      0  gpu delta_net=12.57 embed=0.01 full_attention=3.63 head_and_sampling=1.07 moe_after_delta_net=32.85 moe_after_full_attention=11.62 total=61.76  host_enqueue=59.77 (p50 46.98 ms, 0.965 of gpu)
+  mixed      187 steps    27.82 s  p50   135.95 ms  decode  13966  prefill 140779  gpu delta_net=12.88 embed=0.00 full_attention=2.12 head_and_sampling=0.17 moe_after_delta_net=9.59 moe_after_full_attention=3.03 total=27.80  host_enqueue=27.39 (p50 133.80 ms, 0.985 of gpu)
+  prefill      1 steps     0.30 s  p50   295.83 ms  decode      0  prefill   2048  gpu delta_net=0.11 embed=0.00 full_attention=0.02 head_and_sampling=0.00 moe_after_delta_net=0.14 moe_after_full_attention=0.03 total=0.30  host_enqueue=0.29 (p50 292.85 ms, 0.990 of gpu)
+=== phases old
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 13911 KV pages, exact MoE tiles
+Trial 1: 133966 tokens in 158.401938339 s (845.7346002502569 tok/s)
+845.73 output tokens/s
+  decode     994 steps    39.85 s  p50    36.68 ms  decode  25184  prefill      0  gpu delta_net=4.99 embed=0.01 full_attention=11.86 head_and_sampling=0.71 moe_after_delta_net=16.09 moe_after_full_attention=5.94 total=39.60  host_enqueue=36.67 (p50 35.43 ms, 0.969 of gpu)
+  decode80  1182 steps    81.41 s  p50    64.54 ms  decode  94560  prefill      0  gpu delta_net=12.60 embed=0.01 full_attention=21.66 head_and_sampling=1.07 moe_after_delta_net=33.14 moe_after_full_attention=12.59 total=81.07  host_enqueue=79.09 (p50 62.80 ms, 0.974 of gpu)
+  mixed      187 steps    36.28 s  p50   182.27 ms  decode  13966  prefill 140779  gpu delta_net=12.88 embed=0.00 full_attention=10.42 head_and_sampling=0.17 moe_after_delta_net=9.21 moe_after_full_attention=3.60 total=36.27  host_enqueue=35.86 (p50 180.11 ms, 0.988 of gpu)
+  prefill      1 steps     0.32 s  p50   317.27 ms  decode      0  prefill   2048  gpu delta_net=0.11 embed=0.00 full_attention=0.10 head_and_sampling=0.00 moe_after_delta_net=0.08 moe_after_full_attention=0.03 total=0.32  host_enqueue=0.31 (p50 314.29 ms, 0.991 of gpu)
+=== 35B validate with the per-call attention check
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 19 KV pages
+Trial 1: 15 tokens in 0.596510139 s (25.146261596066516 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.510999007 s (29.354264479030583 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.526677546 s (28.480424339183806 tok/s)
+{'positions': 45, 'matches': 45, 'max_kl': 0.1549501148236819, 'passed': False}
+=== schedule sweep
+{"binary": "old", "slots": 2, "order": [0, 1, 2, 3], "budget": 16, "case2_pos2": 0.019584419465346642, "max_kl": 0.019584419465346642}
+{"binary": "new", "slots": 2, "order": [0, 1, 2, 3], "budget": 16, "case2_pos2": 0.01667404830013341, "max_kl": 0.01667404830013341}
+{"binary": "old", "slots": 2, "order": [0, 1, 2, 3], "budget": 40, "case2_pos2": 0.0023694097497104125, "max_kl": 0.004465793424153316}
+{"binary": "new", "slots": 2, "order": [0, 1, 2, 3], "budget": 40, "case2_pos2": 0.01173232498084079, "max_kl": 0.01173232498084079}
+{"binary": "old", "slots": 2, "order": [0, 1, 2, 3], "budget": 64, "case2_pos2": 0.014191568529958124, "max_kl": 0.014191568529958124}
+{"binary": "new", "slots": 2, "order": [0, 1, 2, 3], "budget": 64, "case2_pos2": 0.01236102685059769, "max_kl": 0.01236102685059769}
+{"binary": "old", "slots": 2, "order": [0, 1, 2, 3], "budget": 96, "case2_pos2": 0.009088956088240445, "max_kl": 0.009088956088240445}
+{"binary": "new", "slots": 2, "order": [0, 1, 2, 3], "budget": 96, "case2_pos2": 0.010478622898540856, "max_kl": 0.010478622898540856}
+{"binary": "old", "slots": 2, "order": [0, 1, 2, 3], "budget": 128, "case2_pos2": 0.011432131710888615, "max_kl": 0.011432131710888615}
+{"binary": "new", "slots": 2, "order": [0, 1, 2, 3], "budget": 128, "case2_pos2": 0.1549501148236819, "max_kl": 0.1549501148236819}
+{"binary": "old", "slots": 2, "order": [0, 1, 2, 3], "budget": 160, "case2_pos2": 0.01258341695610346, "max_kl": 0.01258341695610346}
+{"binary": "new", "slots": 2, "order": [0, 1, 2, 3], "budget": 160, "case2_pos2": 0.009715013353601115, "max_kl": 0.009715013353601115}
+{"binary": "old", "slots": 2, "order": [3, 2, 1, 0], "budget": 16, "case2_pos2": 0.0008935333331118158, "max_kl": 0.0044651399818090385}
+{"binary": "new", "slots": 2, "order": [3, 2, 1, 0], "budget": 16, "case2_pos2": 0.005294757031045459, "max_kl": 0.005294757031045459}
+{"binary": "old", "slots": 2, "order": [3, 2, 1, 0], "budget": 40, "case2_pos2": 0.0012789410443117756, "max_kl": 0.007543071515875879}
+{"binary": "new", "slots": 2, "order": [3, 2, 1, 0], "budget": 40, "case2_pos2": 0.0023803178410904575, "max_kl": 0.007868221501989691}
+{"binary": "old", "slots": 2, "order": [3, 2, 1, 0], "budget": 64, "case2_pos2": 0.012322905946465753, "max_kl": 0.012322905946465753}
+{"binary": "new", "slots": 2, "order": [3, 2, 1, 0], "budget": 64, "case2_pos2": 0.012628073197021899, "max_kl": 0.012628073197021899}
+{"binary": "old", "slots": 2, "order": [3, 2, 1, 0], "budget": 96, "case2_pos2": 0.010645542768371848, "max_kl": 0.010645542768371848}
+{"binary": "new", "slots": 2, "order": [3, 2, 1, 0], "budget": 96, "case2_pos2": 0.009188453068755415, "max_kl": 0.009481683902254607}
+{"binary": "old", "slots": 2, "order": [3, 2, 1, 0], "budget": 128, "case2_pos2": 0.013547439985458485, "max_kl": 0.013547439985458485}
+{"binary": "new", "slots": 2, "order": [3, 2, 1, 0], "budget": 128, "case2_pos2": 0.01431301694297226, "max_kl": 0.01431301694297226}
+{"binary": "old", "slots": 2, "order": [3, 2, 1, 0], "budget": 160, "case2_pos2": 0.011386120340851326, "max_kl": 0.011386120340851326}
+{"binary": "new", "slots": 2, "order": [3, 2, 1, 0], "budget": 160, "case2_pos2": 0.01359126618418917, "max_kl": 0.01359126618418917}
+{"binary": "old", "slots": 3, "order": [0, 1, 2, 3], "budget": 16, "case2_pos2": 0.019584419465346642, "max_kl": 0.019584419465346642}
+{"binary": "new", "slots": 3, "order": [0, 1, 2, 3], "budget": 16, "case2_pos2": 0.01667404830013341, "max_kl": 0.01667404830013341}
+{"binary": "old", "slots": 3, "order": [0, 1, 2, 3], "budget": 40, "case2_pos2": 0.008754558761919311, "max_kl": 0.008754558761919311}
+{"binary": "new", "slots": 3, "order": [0, 1, 2, 3], "budget": 40, "case2_pos2": 0.011443268502112316, "max_kl": 0.011443268502112316}
+{"binary": "old", "slots": 3, "order": [0, 1, 2, 3], "budget": 64, "case2_pos2": 0.014191568529958124, "max_kl": 0.014191568529958124}
+{"binary": "new", "slots": 3, "order": [0, 1, 2, 3], "budget": 64, "case2_pos2": 0.016379187657613686, "max_kl": 0.016379187657613686}
+{"binary": "old", "slots": 3, "order": [0, 1, 2, 3], "budget": 96, "case2_pos2": 0.009488488015266297, "max_kl": 0.009488488015266297}
+{"binary": "new", "slots": 3, "order": [0, 1, 2, 3], "budget": 96, "case2_pos2": 0.010817615173202165, "max_kl": 0.010817615173202165}
+{"binary": "old", "slots": 3, "order": [0, 1, 2, 3], "budget": 128, "case2_pos2": 0.05032585917390014, "max_kl": 0.05032585917390014}
+{"binary": "new", "slots": 3, "order": [0, 1, 2, 3], "budget": 128, "case2_pos2": 0.01357657313402406, "max_kl": 0.01357657313402406}
+{"binary": "old", "slots": 3, "order": [0, 1, 2, 3], "budget": 160, "case2_pos2": 0.013155494836308823, "max_kl": 0.013155494836308823}
+{"binary": "new", "slots": 3, "order": [0, 1, 2, 3], "budget": 160, "case2_pos2": 0.014821178640427927, "max_kl": 0.014821178640427927}
