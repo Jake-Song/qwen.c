@@ -12,6 +12,8 @@ struct Config {
     int experts, top, intermediate, shared, max_context;
     float eps, theta;
     bool tied;
+    int mtp_layers;
+    bool mtp_dedicated_embeddings;
     std::vector<bool> full;
     std::vector<int> eos;
     int qwidth() const { return heads * head_dim; }
@@ -31,5 +33,5 @@ struct Checkpoint {
     Config c;
     std::map<std::string, Tensor> tensors;
     uint64_t weight_bytes = 0;
-    explicit Checkpoint(const std::filesystem::path& dir);
+    explicit Checkpoint(const std::filesystem::path& dir, bool load_mtp = false);
 };

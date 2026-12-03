@@ -67,7 +67,10 @@ static Options options(int argc, char** argv) {
             o.exact_tiles = true;
         else if (flag == "--flash-attention")
             o.flash_attention = true;
-        else if (flag == "--recurrent-delta")
+        else if (flag == "--mtp-k") {
+            auto k = value();
+            o.mtp_depth = k == "0" ? 0 : positive(k, 3);
+        } else if (flag == "--recurrent-delta")
             o.recurrent_delta = true;
         else if (flag == "--profile-phases")
             o.profile_phases = true;
@@ -94,7 +97,7 @@ static Options options(int argc, char** argv) {
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                    "       [--serve [--max-waiting N]]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
-                   "       [--moe-exact-tiles] [--flash-attention] [--recurrent-delta] [--profile-moe] [--profile-phases]\n"
+                   "       [--moe-exact-tiles] [--flash-attention] [--recurrent-delta] [--mtp-k 0..3] [--profile-moe] [--profile-phases]\n"
                    "       --max-seqs defaults to 106 with --flash-attention, otherwise 80.\n"
                    "       --profile-moe defaults to 80 slots for its 80-row decode samples.\n";
             std::exit(0);
@@ -182,7 +185,7 @@ struct KindStats {
 };
 static json run(Engine& engine, const Config& c, const Options& o, const std::vector<Request>& req,
                 bool emit, bool dump_logits) {
-    Scheduler scheduler(engine, o.rows);
+    Scheduler scheduler(engine, o.rows, o.mtp_depth);
     size_t next = 0, inputs = 0, outputs = 0, peak = engine.used_memory();
     int steps = 0, max_active = 0;
     std::vector<double> ttft, itl, decode80_ms;
@@ -238,6 +241,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         auto ids =
             engine.step(b, dump_logits ? &logits : nullptr, profile ? &layer_profile : nullptr,
                         o.profile_phases ? &phases : nullptr);
+        scheduler.finish_mtp(step, ids, dump_logits ? &logits : nullptr, c, o.ignore_eos);
         double now = elapsed();
         const double step_ms = (now - step_start) * 1000;
 
@@ -347,6 +351,12 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         {"decode80_steps", decode80_ms.size()},
         {"decode80_seconds", std::accumulate(decode80_ms.begin(), decode80_ms.end(), 0.0) / 1000},
         {"decode80_ms", percentiles(decode80_ms)}};
+    if (o.mtp_depth) {
+        record["mtp"] = {{"verification_rounds", scheduler.verification_rounds},
+                         {"proposed_by_depth", scheduler.proposed},
+                         {"eligible_by_depth", scheduler.eligible},
+                         {"accepted_by_depth", scheduler.accepted}};
+    }
     json by_kind = json::object();
 
     for (size_t i = 0; i < kinds.size(); ++i) {
@@ -397,7 +407,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
 int main(int argc, char** argv) {
     try {
         auto o = options(argc, argv);
-        Checkpoint model(o.model);
+        Checkpoint model(o.model, o.mtp_depth > 0);
 
         if (o.inspect) {
             std::cout << json{{"text_tensors", model.tensors.size()},
@@ -413,7 +423,7 @@ int main(int argc, char** argv) {
         o.context = std::min(o.context, model.c.max_context);
         if (o.serve) {
             Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.exact_tiles,
-                          o.flash_attention, o.recurrent_delta);
+                          o.flash_attention, o.recurrent_delta, o.mtp_depth);
             serve(engine, model.c, o);
             return 0;
         }
@@ -434,7 +444,7 @@ int main(int argc, char** argv) {
 
         int seqs = std::min<size_t>(o.seqs, requests.size());
         Engine engine(model, seqs, o.rows, o.context, o.fraction, o.exact_tiles, o.flash_attention,
-                      o.recurrent_delta);
+                      o.recurrent_delta, o.mtp_depth);
 
         if (!o.dump.empty())
             fs::create_directories(o.dump);
@@ -469,6 +479,8 @@ int main(int argc, char** argv) {
                         {"moe_exact_tiles", o.exact_tiles},
                         {"flash_attention", o.flash_attention},
                         {"force_recurrent_delta", o.recurrent_delta},
+                        {"mtp_k", o.mtp_depth},
+                        {"memory_fraction", o.fraction},
                         {"profile_moe", o.profile_moe},
                         {"profile_phases", o.profile_phases},
                         {"trials", json::array()}};

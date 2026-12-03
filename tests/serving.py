@@ -71,6 +71,34 @@ def check_slot_defaults(binary, directory):
             assert report["trials"][0]["moe_profile"]
 
 
+def check_mtp_scheduler(binary, directory):
+    jobs = [
+        {"id": i, "input_ids": [token] * length, "max_new_tokens": limit}
+        for i, (token, length, limit) in enumerate([(6, 2, 19), (1, 11, 9), (6, 1, 2),
+                                                   (6, 9, 25), (1, 1, 1), (6, 4, 12)])
+    ]
+    data = "".join(json.dumps(r) + "\n" for r in jobs)
+    reference = None
+    for k in range(4):
+        metrics = directory / "mtp.json"
+        cmd = [binary, "--model", "fixture", "--max-seqs", "3", "--max-batch-tokens", "7",
+               "--mtp-k", str(k), "--metrics", str(metrics)]
+        proc = subprocess.run(cmd, input=data, capture_output=True, text=True, check=True)
+        outputs = {r["id"]: (r["output_ids"], r["finish_reason"])
+                   for r in map(json.loads, proc.stdout.splitlines())}
+        if k == 0:
+            reference = outputs
+        else:
+            assert outputs == reference
+            trial, = json.loads(metrics.read_text())["trials"]
+            stats = trial["mtp"]
+            for d in range(k):
+                assert 0 < stats["accepted_by_depth"][d] <= stats["eligible_by_depth"][d]
+                assert stats["eligible_by_depth"][d] <= stats["proposed_by_depth"][d]
+            assert stats["accepted_by_depth"][0] < stats["proposed_by_depth"][0]
+        assert outputs[1] == ([2, 3, 4, 5], "eos") and outputs[3] == ([6] * 25, "length")
+
+
 async def check_native(command):
     proc = await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
@@ -340,6 +368,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         command = build_worker(Path(tmp))
         check_slot_defaults(command[0], Path(tmp))
+        check_mtp_scheduler(command[0], Path(tmp))
+        asyncio.run(check_native(command + ["--mtp-k", "3"]))
         asyncio.run(check_native(command))
         check_parity(command[0], "fixture")
         print("Native online scheduler checks passed")

@@ -9,6 +9,10 @@ struct Row {
 };
 struct Segment {
     int first, length, slot, position;
+    int draft = -1; // Offset of the first tentative successor in the layer journals.
+};
+struct DraftCommit {
+    int slot, first, count;
 };
 struct Sample {
     int row;
@@ -19,8 +23,8 @@ struct Batch {
     std::vector<Row> rows;
     std::vector<Segment> segments;
     std::vector<Sample> samples;
-    int decode_rows = 0;
-    bool is_decode80() const { return decode_rows == 80 && rows.size() == 80; }
+    int decode_rows = 0, draft_rows = 0;
+    bool is_decode80() const { return !draft_rows && decode_rows == 80 && rows.size() == 80; }
 };
 
 struct MoeLayerProfile {
@@ -49,11 +53,15 @@ public:
     // which FlashAttention reads as one block of its paged cache (1 with the native kernels).
     int slots, pages, page_group;
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
-           bool exact_tiles = false, bool flash_attention = false, bool recurrent_delta = false);
+           bool exact_tiles = false, bool flash_attention = false, bool recurrent_delta = false,
+           int mtp_depth = 0);
     ~Engine();
     void map_pages(int slot, const std::vector<int>& pages);
     std::vector<int> step(const Batch&, std::vector<float>* logits,
                           std::vector<MoeLayerProfile>* profile = nullptr,
                           StepPhases* phases = nullptr);
+    void commit_drafts(const std::vector<DraftCommit>& accepted);
+    std::vector<int> draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
+                           const std::vector<Sample>& samples, bool target_hidden);
     size_t used_memory() const;
 };

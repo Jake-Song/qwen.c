@@ -48,7 +48,8 @@ class Worker {
 
 public:
     Worker(Engine& engine, const Config& config, const Options& options)
-        : engine(engine), config(config), options(options), scheduler(engine, options.rows) {}
+        : engine(engine), config(config), options(options),
+          scheduler(engine, options.rows, options.mtp_depth) {}
     bool idle() const { return scheduler.running() == 0; }
 
     void command(const std::string& line) {
@@ -120,6 +121,7 @@ public:
     void step() {
         auto step = scheduler.next_batch();
         auto tokens = engine.step(step.batch, nullptr);
+        scheduler.finish_mtp(step, tokens, nullptr, config, options.ignore_eos);
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto it = step.sampled[i];
             it->generated.push_back(tokens[i]);

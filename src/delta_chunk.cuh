@@ -37,7 +37,8 @@ struct Plan {
             }
             int done = count * width;
             if (done < s.length)
-                recurrent.push_back({s.first + done, s.length - done, s.slot, s.position + done});
+                recurrent.push_back(
+                    {s.first + done, s.length - done, s.slot, s.position + done, s.draft});
         }
     }
 };

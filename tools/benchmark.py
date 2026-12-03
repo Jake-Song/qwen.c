@@ -30,6 +30,10 @@ def main():
                         help="launch only routed expert tiles, reading the count from the GPU for multi-row steps")
     parser.add_argument("--flash-attention", action="store_true",
                         help="run full attention with FlashAttention 2")
+    parser.add_argument("--mtp-k", type=int, choices=range(4), default=0,
+                        help="number of MTP draft tokens per verification round")
+    parser.add_argument("--memory-fraction", type=float, default=0.94,
+                        help="fraction of GPU memory available for the model, recurrent state and KV")
     parser.add_argument("--recurrent-delta", action="store_true",
                         help="use the token-by-token Gated DeltaNet scan for prefill")
     parser.add_argument("--profile-moe", action="store_true",
@@ -57,6 +61,10 @@ def main():
         cmd = [args.binary, "--model", args.model, "--input", str(requests), "--metrics", str(metrics),
                "--max-seqs", str(args.max_seqs), "--max-batch-tokens", "2048", "--max-context", "4096",
                "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", str(repeats)]
+        if args.mtp_k:
+            cmd += ["--mtp-k", str(args.mtp_k)]
+        if args.memory_fraction != 0.94:
+            cmd += ["--memory-fraction", str(args.memory_fraction)]
         if args.moe_exact_tiles:
             cmd.append("--moe-exact-tiles")
         if args.flash_attention:

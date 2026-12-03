@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <thread>
 
-Checkpoint::Checkpoint(const std::filesystem::path&) : c{} {
+Checkpoint::Checkpoint(const std::filesystem::path&, bool) : c{} {
     c.max_context = 256;
     c.vocab = 7;
     c.eos = {5};
@@ -15,7 +15,8 @@ struct Engine::Impl {
     std::vector<int> positions, mapped_pages;
 };
 
-Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, bool)
+Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, bool,
+               int)
     : impl(std::make_unique<Impl>()), slots(max_seqs),
       pages(slots * ((context + page_size - 1) / page_size)), page_group(1) {
     impl->max_rows = max_rows;
@@ -45,6 +46,10 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
             throw std::runtime_error("invalid token position or KV reservation");
     }
 
+    for (const auto& s : batch.segments)
+        if (s.draft >= 0)
+            impl->positions.at(s.slot) -= s.length - 1;
+
     // The short prompt (1) generates three UTF-8 bytes (2..4) and EOS (5).
     // The long prompt (6) repeats until the scheduler cancels it or hits its output limit.
     std::vector<int> output;
@@ -55,4 +60,20 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
 
     std::this_thread::sleep_for(std::chrono::milliseconds(12));
     return output;
+}
+
+void Engine::commit_drafts(const std::vector<DraftCommit>& accepted) {
+    for (const auto& c : accepted)
+        impl->positions.at(c.slot) += c.count;
+}
+
+std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>&,
+                               const std::vector<Sample>& samples, bool) {
+    std::vector<int> result;
+    for (const auto& pick : samples) {
+        const auto& r = rows.at(pick.row);
+        int correct = r.token == 6 ? 6 : r.token + 1;
+        result.push_back((r.pos + r.slot) % 5 == 0 ? 1 : correct);
+    }
+    return result;
 }

@@ -61,6 +61,8 @@ static Config read_config(const fs::path& dir) {
 
     c.rotary_dim = int(rotary);
     c.theta = rope.at("rope_theta");
+    c.mtp_layers = j.value("mtp_num_hidden_layers", 0);
+    c.mtp_dedicated_embeddings = j.value("mtp_use_dedicated_embeddings", false);
     c.tied = j.value("tie_word_embeddings", root.value("tie_word_embeddings", false));
 
     if (c.top > c.experts || c.heads % c.kv_heads || c.value_heads % c.key_heads ||
@@ -98,7 +100,7 @@ static Config read_config(const fs::path& dir) {
     return c;
 }
 
-Checkpoint::Checkpoint(const fs::path& dir) : c(read_config(dir)) {
+Checkpoint::Checkpoint(const fs::path& dir, bool load_mtp) : c(read_config(dir)) {
     using Dims = std::vector<int>;
     std::map<std::string, Dims> wanted;
     const std::string base = "model.language_model.";
@@ -108,22 +110,40 @@ Checkpoint::Checkpoint(const fs::path& dir) : c(read_config(dir)) {
     if (!c.tied)
         wanted["lm_head.weight"] = {c.vocab, c.hidden};
 
-    for (size_t i = 0; i < c.full.size(); ++i) {
-        std::string p = base + "layers." + std::to_string(i) + ".";
+    if (load_mtp) {
+        if (c.mtp_layers != 1 || c.mtp_dedicated_embeddings)
+            throw std::runtime_error("MTP requires one head layer with shared token embeddings");
+        wanted["mtp.fc.weight"] = {c.hidden, 2 * c.hidden};
+        for (auto name : {"mtp.norm.weight", "mtp.pre_fc_norm_embedding.weight",
+                          "mtp.pre_fc_norm_hidden.weight"})
+            wanted[name] = {c.hidden};
+    }
+    for (size_t i = 0; i < c.full.size() + size_t(load_mtp); ++i) {
+        const bool mtp = i == c.full.size();
+        std::string p = mtp ? "mtp.layers.0." : base + "layers." + std::to_string(i) + ".";
         auto add = [&](const char* name, Dims shape) {
             wanted.emplace(p + name, std::move(shape));
         };
         add("input_layernorm.weight", {c.hidden});
         add("post_attention_layernorm.weight", {c.hidden});
         add("mlp.gate.weight", {c.experts, c.hidden});
-        add("mlp.experts.gate_up_proj", {c.experts, 2 * c.intermediate, c.hidden});
-        add("mlp.experts.down_proj", {c.experts, c.hidden, c.intermediate});
+        if (mtp) {
+            for (int e = 0; e < c.experts; ++e) {
+                auto prefix = p + "mlp.experts." + std::to_string(e) + ".";
+                wanted[prefix + "gate_proj.weight"] = {c.intermediate, c.hidden};
+                wanted[prefix + "up_proj.weight"] = {c.intermediate, c.hidden};
+                wanted[prefix + "down_proj.weight"] = {c.hidden, c.intermediate};
+            }
+        } else {
+            add("mlp.experts.gate_up_proj", {c.experts, 2 * c.intermediate, c.hidden});
+            add("mlp.experts.down_proj", {c.experts, c.hidden, c.intermediate});
+        }
         add("mlp.shared_expert.gate_proj.weight", {c.shared, c.hidden});
         add("mlp.shared_expert.up_proj.weight", {c.shared, c.hidden});
         add("mlp.shared_expert.down_proj.weight", {c.hidden, c.shared});
         add("mlp.shared_expert_gate.weight", {1, c.hidden});
 
-        if (c.full[i]) {
+        if (mtp || c.full[i]) {
             add("self_attn.q_proj.weight", {2 * c.qwidth(), c.hidden});
             add("self_attn.k_proj.weight", {c.kvwidth(), c.hidden});
             add("self_attn.v_proj.weight", {c.kvwidth(), c.hidden});

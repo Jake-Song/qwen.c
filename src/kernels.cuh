@@ -483,8 +483,10 @@ __global__ void gate_attention(B* out, const B* proj, int heads, int kvh) {
     value = bf(f(value) * rounded(sigmoid(gate)));
 }
 
+template <bool verify = false>
 __global__ void convolution(const B* proj, const B* weights, B* history, B* values,
-                            const Segment* segments, int channels, int pitch, int kernel) {
+                            const Segment* segments, int channels, int pitch, int kernel,
+                            B* journal = nullptr) {
     int c = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (c >= channels)
@@ -508,8 +510,23 @@ __global__ void convolution(const B* proj, const B* weights, B* history, B* valu
 
         for (int k = 0; k < kernel - 1; ++k)
             window[k] = window[k + 1];
+        if constexpr (verify) {
+            if (s.draft >= 0) {
+                if (t == s.first) {
+                    for (int k = 0; k < kernel - 1; ++k)
+                        history[start + k * channels] = bf(window[k]);
+                } else {
+                    journal[size_t(s.draft + t - s.first - 1) * channels + c] =
+                        proj[size_t(t) * pitch + c];
+                }
+            }
+        }
     }
 
+    if constexpr (verify) {
+        if (s.draft >= 0)
+            return;
+    }
     for (int k = 0; k < kernel - 1; ++k)
         history[start + k * channels] = bf(window[k]);
 }
@@ -541,10 +558,10 @@ __global__ void delta_inputs(const B* values, const B* proj, const float* alog, 
 
 // Keep one value column of S in a warp's registers through a prompt chunk.
 // State storage is transposed so consecutive lanes access consecutive keys.
-template <int words>
+template <int words, bool verify = false>
 __global__ void delta_scan(const float* qk, const B* values, const float2* gates, float* state,
                            B* out, const Segment* segments, int kh, int vh, int dk, int dv,
-                           int channels) {
+                           int channels, float* journal = nullptr) {
     int lane = threadIdx.x % 32, v = blockIdx.x * 4 + threadIdx.x / 32, h = blockIdx.y;
 
     if (v >= dv)
@@ -591,6 +608,31 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
 
         if (!lane)
             out[(size_t(t) * vh + h) * dv + v] = bf(y);
+        if constexpr (verify) {
+            if (s.draft >= 0 && t == s.first) {
+                // The first input has already been emitted. Only it is unconditionally committed.
+                for (int j = 0; j < words; ++j)
+                    if (lane + 32 * j < dk)
+                        column[lane + 32 * j] = memory[j];
+            } else if (s.draft >= 0) {
+                float* log = journal + size_t(s.draft + t - s.first - 1) * (kw + vh * dv + vh);
+                if (!lane)
+                    log[kw + h * dv + v] = change;
+                if (!v) {
+                    if (!lane)
+                        log[kw + vh * dv + h] = gate.x;
+                    if (h % (vh / kh) == 0)
+                        for (int j = 0; j < words; ++j)
+                            if (lane + 32 * j < dk)
+                                log[(h / (vh / kh)) * dk + lane + 32 * j] = keys[j];
+                }
+            }
+        }
+    }
+
+    if constexpr (verify) {
+        if (s.draft >= 0)
+            return;
     }
 
 #pragma unroll

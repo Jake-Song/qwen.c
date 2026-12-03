@@ -70,8 +70,8 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
     return nullptr;
 }
 
-Scheduler::Scheduler(Engine& engine, int max_rows)
-    : engine(engine), max_rows(max_rows), slots(engine.slots),
+Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth)
+    : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth), slots(engine.slots),
       blocks(engine.pages / engine.page_group) {
     std::iota(slots.rbegin(), slots.rend(), 0);
     std::iota(blocks.rbegin(), blocks.rend(), 0);
@@ -100,7 +100,7 @@ void Scheduler::admit(Request r, int index) {
             reserved.push_back(*it * group + i);
 
     engine.map_pages(slot, reserved);
-    active.push_back({std::move(r), index, slot, 0, std::move(reserved), {}});
+    active.push_back({std::move(r), index, slot, 0, std::move(reserved), {}, 0, {}});
     slots.pop_back();
     blocks.resize(blocks.size() - needed);
 }
@@ -128,6 +128,10 @@ bool Scheduler::cancel(const json& id) {
     return true;
 }
 
+static Sample output_sample(const Request& r, int row, size_t index) {
+    return {row, r.temperature, r.seed + 0x9e3779b97f4a7c15ULL * (index + 1)};
+}
+
 ScheduledBatch Scheduler::next_batch() {
     ScheduledBatch step;
     auto& b = step.batch;
@@ -145,27 +149,142 @@ ScheduledBatch Scheduler::next_batch() {
             const auto& r = it->request;
             int first = b.rows.size();
             int prompt = r.prompt.size();
-            int n = decode ? 1 : std::min(max_rows - first, prompt - it->position);
-            b.segments.push_back({first, n, it->slot, it->position});
-
+            int n = decode ? std::min({1 + int(it->drafts.size()), max_rows - first,
+                                       r.limit - int(it->generated.size())})
+                           : std::min(max_rows - first, prompt - it->position);
+            int journal = decode && n > 1 ? b.draft_rows : -1;
+            b.segments.push_back({first, n, it->slot, it->position, journal});
+            if (mtp_depth)
+                step.owners.push_back(it);
             if (decode) {
-                int token =
+                int anchor =
                     r.teacher.empty() ? it->generated.back() : r.teacher[it->generated.size() - 1];
-                b.rows.push_back({token, it->slot, it->position});
-                ++b.decode_rows;
+                for (int j = 0; j < n; ++j) {
+                    b.rows.push_back({j ? it->drafts[j - 1] : anchor, it->slot, it->position + j});
+                    b.samples.push_back(output_sample(r, first + j, it->generated.size() + j));
+                    step.sampled.push_back(it);
+                }
+                b.decode_rows += n;
+                b.draft_rows += n - 1;
+                ++it->position;
             } else {
                 for (int j = 0; j < n; ++j)
                     b.rows.push_back({r.prompt[it->position + j], it->slot, it->position + j});
-            }
-
-            it->position += n;
-            if (it->position >= prompt) {
-                uint64_t seed = r.seed + 0x9e3779b97f4a7c15ULL * (it->generated.size() + 1);
-                b.samples.push_back({first + n - 1, r.temperature, seed});
-                step.sampled.push_back(it);
+                it->position += n;
+                if (it->position == prompt) {
+                    b.samples.push_back(output_sample(r, first + n - 1, 0));
+                    step.sampled.push_back(it);
+                }
             }
         }
     }
 
     return step;
+}
+
+void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
+                           std::vector<float>* logits, const Config& c, bool ignore_eos) {
+    if (!mtp_depth)
+        return;
+    struct DraftRequest {
+        SequenceIterator it;
+        int depth, output_index;
+    };
+    std::vector<DraftRequest> next;
+    std::vector<Row> rows;
+    std::vector<int> source, keep;
+    std::vector<Sample> selections;
+    std::vector<DraftCommit> commits;
+    int sample = 0;
+    for (size_t i = 0; i < step.batch.segments.size(); ++i) {
+        auto it = step.owners[i];
+        const Segment& s = step.batch.segments[i];
+        const auto& r = it->request;
+        bool decode = !it->generated.empty();
+        int count = decode ? s.length : int(it->position == int(r.prompt.size()));
+        bool eos = false;
+        int emitted = 0;
+        if (s.draft >= 0) {
+            ++verification_rounds;
+            for (int j = 0; j < count - 1; ++j)
+                ++proposed[j];
+        }
+        for (int j = 0; j < count; ++j) {
+            int token = tokens[sample + j];
+            keep.push_back(sample + j);
+            ++emitted;
+            eos = !ignore_eos && std::find(c.eos.begin(), c.eos.end(), token) != c.eos.end();
+            if (j + 1 < count) {
+                ++eligible[j];
+                if (token != it->drafts[j])
+                    break;
+                ++accepted[j];
+            }
+            if (eos)
+                break;
+        }
+        if (decode && emitted > 1) {
+            commits.push_back({s.slot, s.draft, emitted - 1});
+            it->position += emitted - 1;
+        }
+        it->drafts.clear();
+        int out_index = int(it->generated.size()) + emitted;
+        int depth = std::min(mtp_depth, r.limit - out_index - 1);
+        if (!eos && depth > 0 && r.teacher.empty()) {
+            // Pair each confirmed hidden h[t] with the *next* real token. This also fills
+            // the draft head's own KV cache across partial and mixed prompt batches.
+            int confirmed = decode ? emitted : s.length;
+            for (int j = 0; j < confirmed; ++j) {
+                int pos = s.position + j;
+                int shifted =
+                    decode ? tokens[sample + j]
+                           : (pos + 1 < int(r.prompt.size()) ? r.prompt[pos + 1] : tokens[sample]);
+                rows.push_back({shifted, s.slot, pos});
+                source.push_back(s.first + j);
+            }
+            if (emitted) {
+                selections.push_back(output_sample(r, int(rows.size()) - 1, out_index));
+                next.push_back({it, depth, out_index});
+            }
+        }
+        sample += count;
+    }
+    engine.commit_drafts(commits);
+    for (int d = 0; !rows.empty(); ++d) {
+        auto ids = engine.draft(rows, source, selections, d == 0);
+        std::vector<Row> more;
+        std::vector<int> indices;
+        std::vector<Sample> pick;
+        std::vector<DraftRequest> continuing;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            auto entry = next[i];
+            entry.it->drafts.push_back(ids[i]);
+            if (d + 1 == entry.depth)
+                continue;
+            int last = selections[i].row;
+            more.push_back({ids[i], entry.it->slot, rows[last].pos + 1});
+            indices.push_back(last);
+            pick.push_back(
+                output_sample(entry.it->request, int(more.size()) - 1, entry.output_index + d + 1));
+            continuing.push_back(entry);
+        }
+        rows.swap(more);
+        source.swap(indices);
+        selections.swap(pick);
+        next.swap(continuing);
+    }
+    // Discard target samples beyond the first rejection before emitting or releasing any slot.
+    for (size_t i = 0; i < keep.size(); ++i) {
+        size_t j = keep[i];
+        if (i != j) {
+            tokens[i] = tokens[j];
+            step.sampled[i] = step.sampled[j];
+            if (logits)
+                std::copy_n(logits->data() + j * c.vocab, c.vocab, logits->data() + i * c.vocab);
+        }
+    }
+    tokens.resize(keep.size());
+    step.sampled.resize(keep.size());
+    if (logits)
+        logits->resize(keep.size() * c.vocab);
 }
