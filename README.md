@@ -4,9 +4,10 @@ Qwen3.5-35B-A3B BF16 CUDA 추론 구현입니다.
 
 ## 빌드
 
-cuBLAS를 포함한 CUDA 개발 툴킷, Make, `nvcc`가 지원하는 C++ 컴파일러가 필요합니다. 기본 빌드 대상은 SM80(A100)이며 호스트 컴파일러는 `make CXX=g++-12`처럼 지정할 수 있습니다.
+cuBLAS를 포함한 CUDA 개발 툴킷, Make, `nvcc`가 지원하는 C++ 컴파일러가 필요합니다. 기본 빌드 대상은 SM80(A100)이며 호스트 컴파일러는 `make CXX=g++-12`처럼 지정할 수 있습니다. FlashAttention 2 커널이 쓰는 CUTLASS는 서브모듈이므로 처음 빌드하기 전에 받습니다. FlashAttention 커널 파일은 하나를 컴파일할 때 메모리를 약 3 GB 씁니다.
 
 ```sh
+git submodule update --init
 make -j
 ```
 
@@ -33,6 +34,8 @@ printf '%s\n' '{"id":"first","input_ids":[9707,0],"max_new_tokens":12}' | ./qwen
 ```sh
 ./qwen35 --model model --input requests.jsonl
 ```
+
+`--flash-attention`을 주면 전체 어텐션 층을 FlashAttention 2(v2.8.3.post2, `third_party/flash-attention`)의 split-KV 커널로 실행합니다. 이 커널은 KV 캐시를 키 타일 단위 블록(head_dim 256에서 64토큰)으로 읽으므로 요청의 KV 페이지도 그 단위로 할당합니다.
 
 텍스트 프롬프트 실행(`transformers==5.22.2`, `jinja2` 필요):
 
@@ -123,6 +126,7 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 
 옵션:
 - `--moe-exact-tiles`: 층별 실제 타일 수만 실행하는 경로 측정
+- `--flash-attention`: 전체 어텐션을 FlashAttention 2로 실행하는 경로 측정
 - `--profile-moe`: 80요청 순수 디코드 표본에서 MoE 단계별 CUDA 이벤트 시간 측정
 - `--profile-phases`: 스텝 유형별·층 종류별 GPU 시간 측정
 

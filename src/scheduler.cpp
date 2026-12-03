@@ -71,9 +71,10 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
 }
 
 Scheduler::Scheduler(Engine& engine, int max_rows)
-    : engine(engine), max_rows(max_rows), slots(engine.slots), pages(engine.pages) {
+    : engine(engine), max_rows(max_rows), slots(engine.slots),
+      blocks(engine.pages / engine.page_group) {
     std::iota(slots.rbegin(), slots.rend(), 0);
-    std::iota(pages.rbegin(), pages.rend(), 0);
+    std::iota(blocks.rbegin(), blocks.rend(), 0);
 }
 
 int Scheduler::required_pages(const Request& r) {
@@ -81,23 +82,35 @@ int Scheduler::required_pages(const Request& r) {
     return (length + page_size - 1) / page_size;
 }
 
+int Scheduler::required_blocks(const Request& r) const {
+    return (required_pages(r) + engine.page_group - 1) / engine.page_group;
+}
+
 bool Scheduler::can_admit(const Request& r) const {
-    return !slots.empty() && required_pages(r) <= int(pages.size());
+    return !slots.empty() && required_blocks(r) <= int(blocks.size());
 }
 
 void Scheduler::admit(Request r, int index) {
-    const int needed = required_pages(r);
+    const int needed = required_blocks(r), group = engine.page_group;
     const int slot = slots.back();
-    std::vector<int> reserved(pages.end() - needed, pages.end());
+    std::vector<int> reserved;
+
+    for (auto it = blocks.end() - needed; it != blocks.end(); ++it)
+        for (int i = 0; i < group; ++i)
+            reserved.push_back(*it * group + i);
+
     engine.map_pages(slot, reserved);
     active.push_back({std::move(r), index, slot, 0, std::move(reserved), {}});
     slots.pop_back();
-    pages.resize(pages.size() - needed);
+    blocks.resize(blocks.size() - needed);
 }
 
 void Scheduler::release(SequenceIterator it) {
     slots.push_back(it->slot);
-    pages.insert(pages.end(), it->pages.begin(), it->pages.end());
+
+    for (size_t i = 0; i < it->pages.size(); i += engine.page_group)
+        blocks.push_back(it->pages[i] / engine.page_group);
+
     active.erase(it);
 }
 

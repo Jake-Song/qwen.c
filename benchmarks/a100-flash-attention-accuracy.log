@@ -1,0 +1,159 @@
+[GPU and compiler]
+name, memory.total [MiB], driver_version, clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA A100 80GB PCIe, 81920 MiB, 610.57.04, 1410 MHz, 1512 MHz, 300.00 W
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+
+[Checkpoint inspection]
+{"full_attention_layers":10,"layers":40,"text_tensors":693,"text_weight_bytes":69321230976}
+
+[35B BF16 teacher-forced validation, default attention]
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 19 KV pages
+Trial 1: 15 tokens in 0.541713678 s (27.68990448123778 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.676079607 s (22.18673636165452 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 38 KV pages
+Trial 1: 15 tokens in 0.728634266 s (20.586459764438253 tok/s)
+{'positions': 45, 'matches': 45, 'max_kl': 0.010276335569415514, 'passed': True}
+
+[35B BF16 teacher-forced validation, FlashAttention 2]
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 20 KV pages, FlashAttention 2
+Trial 1: 15 tokens in 0.576604545 s (26.014363102184703 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 40 KV pages, FlashAttention 2
+Trial 1: 15 tokens in 0.519980644 s (28.847227628726888 tok/s)
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 40 KV pages, FlashAttention 2
+Trial 1: 15 tokens in 0.50231062 s (29.862000528676855 tok/s)
+{'positions': 45, 'matches': 45, 'max_kl': 0.01413974232705342, 'passed': True}
+
+[Independent build, tiny fixture generated with Transformers]
+[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.
+[transformers] `chunk_gated_delta_rule` is falling back to its reference PyTorch implementation because `flash-linear-attention` is not installed. This is correct but much slower; install `flash-linear-attention` for the optimized kernel.
+
+[Independent build, host checks]
+Host checkpoint and JSONL checks passed
+
+[Independent build, tiny FlashAttention 2 validation and generation]
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 16 KV pages, FlashAttention 2
+Trial 1: 14 tokens in 0.350405279 s (39.953735970969774 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 32 KV pages, FlashAttention 2
+Trial 1: 14 tokens in 0.363178986 s (38.54848584218472 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 32 KV pages, FlashAttention 2
+Trial 1: 14 tokens in 0.25264753 s (55.41316790233413 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 16 KV pages, FlashAttention 2
+Trial 1: 2 tokens in 0.571720875 s (3.4982105559815353 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 1 request slots, 16 KV pages, FlashAttention 2
+Trial 1: 12 tokens in 0.397758735 s (30.169042045047735 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 32 KV pages, FlashAttention 2
+Trial 1: 12 tokens in 0.342099471 s (35.07751697166466 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 32 KV pages, FlashAttention 2
+Trial 1: 12 tokens in 0.254460764 s (47.158547397900605 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 1280 KV pages, FlashAttention 2
+Trial 1: 240 tokens in 0.247558255 s (969.4687822064346 tok/s)
+Loaded 72 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 1280 KV pages, exact MoE tiles, FlashAttention 2
+Trial 1: 240 tokens in 0.235415055 s (1019.4760058994527 tok/s)
+{'positions': 42, 'matches': 42, 'max_kl': 2.937836926826469e-07, 'passed': True, 'generation_checks': ['both_eos_ids', 'zero_output_length', 'slot_reuse', 'per_request_seed', 'decode80_mixed_and_tight_workspace']}
+
+[Independent build, paged attention GPU output against FP64 CPU reference]
+GPU NVIDIA A100 80GB PCIe, SM80, 128 SMs
+d256  decode80   rows   80, flash calls 80 single + 0 chunks (splits 3) | eager bf16 weights: max 0.61 tol, mean 1.89e-04 | tensor-core: max 0.52 tol, mean 5.80e-05 | flash: max 0.54 tol, over 0, nonfinite 0, mean 8.14e-05 | flash splits {1,2,3,7}: max 0.60 tol, over 0, nonfinite 0, mean 8.15e-05  PASS
+d256  single3071 rows    1, flash calls 1 single + 0 chunks (splits 48) | eager bf16 weights: max 0.53 tol, mean 1.39e-04 | tensor-core: max 0.53 tol, mean 1.24e-05 | flash: max 0.53 tol, over 0, nonfinite 0, mean 1.96e-05 | flash splits {1,2,3,7,16,48}: max 0.53 tol, over 0, nonfinite 0, mean 3.82e-05  PASS
+d256  mixed      rows  721, flash calls 5 single + 5 chunks (splits 16) | eager bf16 weights: max 0.60 tol, mean 2.04e-04 | tensor-core: max 0.60 tol, mean 8.66e-05 | flash: max 0.59 tol, over 0, nonfinite 0, mean 9.17e-05 | flash splits {1,2,3,7,16,31}: max 0.59 tol, over 0, nonfinite 0, mean 9.17e-05  PASS
+d256  prefill700 rows  700, flash calls 0 single + 1 chunks (splits 1) | eager bf16 weights: max 0.59 tol, mean 2.11e-04 | tensor-core: max 0.61 tol, mean 8.95e-05 | flash: max 0.61 tol, over 0, nonfinite 0, mean 9.50e-05 | flash splits {}: max 0.00 tol, over 0, nonfinite 0, mean 0.00e+00  PASS
+d32   decode80   rows   80, flash calls 80 single + 0 chunks (splits 3) | eager bf16 weights: max 0.45 tol, mean 1.84e-04 | tensor-core: max 0.46 tol, mean 4.71e-05 | flash: max 0.44 tol, over 0, nonfinite 0, mean 8.86e-05 | flash splits {1,2,3,7,8}: max 0.44 tol, over 0, nonfinite 0, mean 8.79e-05  PASS
+d32   single3071 rows    1, flash calls 1 single + 0 chunks (splits 12) | eager bf16 weights: max 0.31 tol, mean 6.34e-05 | tensor-core: max 0.31 tol, mean 2.33e-05 | flash: max 0.28 tol, over 0, nonfinite 0, mean 2.71e-05 | flash splits {1,2,3,7,12}: max 0.30 tol, over 0, nonfinite 0, mean 3.86e-05  PASS
+d32   mixed      rows  721, flash calls 5 single + 5 chunks (splits 6) | eager bf16 weights: max 0.55 tol, mean 2.01e-04 | tensor-core: max 0.55 tol, mean 8.72e-05 | flash: max 0.55 tol, over 0, nonfinite 0, mean 9.98e-05 | flash splits {1,2,3,6}: max 0.55 tol, over 0, nonfinite 0, mean 9.99e-05  PASS
+d32   prefill700 rows  700, flash calls 0 single + 1 chunks (splits 1) | eager bf16 weights: max 0.53 tol, mean 2.06e-04 | tensor-core: max 0.58 tol, mean 8.96e-05 | flash: max 0.53 tol, over 0, nonfinite 0, mean 1.03e-04 | flash splits {}: max 0.00 tol, over 0, nonfinite 0, mean 0.00e+00  PASS
+d64   decode80   rows   80, flash calls 80 single + 0 chunks (splits 1) | eager bf16 weights: max 0.50 tol, mean 1.99e-04 | tensor-core: max 0.50 tol, mean 5.48e-05 | flash: max 0.50 tol, over 0, nonfinite 0, mean 8.72e-05 | flash splits {1,2,3}: max 0.50 tol, over 0, nonfinite 0, mean 8.52e-05  PASS
+d64   single3071 rows    1, flash calls 1 single + 0 chunks (splits 12) | eager bf16 weights: max 0.29 tol, mean 1.42e-04 | tensor-core: max 0.18 tol, mean 7.30e-06 | flash: max 0.22 tol, over 0, nonfinite 0, mean 2.12e-05 | flash splits {1,2,3,7,12}: max 0.36 tol, over 0, nonfinite 0, mean 3.16e-05  PASS
+d64   mixed      rows  721, flash calls 5 single + 5 chunks (splits 8) | eager bf16 weights: max 0.53 tol, mean 2.06e-04 | tensor-core: max 0.52 tol, mean 8.66e-05 | flash: max 0.53 tol, over 0, nonfinite 0, mean 9.67e-05 | flash splits {1,2,3,7,8}: max 0.53 tol, over 0, nonfinite 0, mean 9.67e-05  PASS
+d64   prefill700 rows  700, flash calls 0 single + 1 chunks (splits 1) | eager bf16 weights: max 0.59 tol, mean 2.13e-04 | tensor-core: max 0.58 tol, mean 8.93e-05 | flash: max 0.59 tol, over 0, nonfinite 0, mean 1.05e-04 | flash splits {}: max 0.00 tol, over 0, nonfinite 0, mean 0.00e+00  PASS
+d128  decode80   rows   80, flash calls 80 single + 0 chunks (splits 3) | eager bf16 weights: max 0.52 tol, mean 1.89e-04 | tensor-core: max 0.52 tol, mean 5.53e-05 | flash: max 0.54 tol, over 0, nonfinite 0, mean 8.44e-05 | flash splits {1,2,3,7}: max 0.54 tol, over 0, nonfinite 0, mean 8.42e-05  PASS
+d128  single3071 rows    1, flash calls 1 single + 0 chunks (splits 24) | eager bf16 weights: max 0.36 tol, mean 9.15e-05 | tensor-core: max 0.30 tol, mean 8.70e-06 | flash: max 0.41 tol, over 0, nonfinite 0, mean 3.37e-05 | flash splits {1,2,3,7,16,24}: max 0.47 tol, over 0, nonfinite 0, mean 4.36e-05  PASS
+d128  mixed      rows  721, flash calls 5 single + 5 chunks (splits 13) | eager bf16 weights: max 0.57 tol, mean 2.03e-04 | tensor-core: max 0.56 tol, mean 8.63e-05 | flash: max 0.58 tol, over 0, nonfinite 0, mean 9.39e-05 | flash splits {1,2,3,7,13}: max 0.58 tol, over 0, nonfinite 0, mean 9.39e-05  PASS
+d128  prefill700 rows  700, flash calls 0 single + 1 chunks (splits 1) | eager bf16 weights: max 0.58 tol, mean 2.12e-04 | tensor-core: max 0.60 tol, mean 8.97e-05 | flash: max 0.60 tol, over 0, nonfinite 0, mean 9.86e-05 | flash splits {}: max 0.00 tol, over 0, nonfinite 0, mean 0.00e+00  PASS
+ALL PASS
+
+[Original batch sweep, observed logits by schedule index]
+3 slots=2 budget=96 matches=15/15 maxKL=0.010785151
+4 slots=2 budget=128 matches=15/15 maxKL=0.014139742
+5 slots=2 budget=160 matches=15/15 maxKL=0.0076060205
+6 slots=2 budget=16 matches=15/15 maxKL=0.010165946
+7 slots=2 budget=40 matches=15/15 maxKL=0.015614007
+8 slots=2 budget=64 matches=15/15 maxKL=0.0132892
+9 slots=2 budget=96 matches=15/15 maxKL=0.010220189
+10 slots=2 budget=128 matches=15/15 maxKL=0.0098869384
+11 slots=2 budget=160 matches=15/15 maxKL=0.010958494
+12 slots=3 budget=16 matches=15/15 maxKL=0.0081665618
+13 slots=3 budget=40 matches=15/15 maxKL=0.010818706
+14 slots=3 budget=64 matches=15/15 maxKL=0.014367411
+15 slots=3 budget=96 matches=15/15 maxKL=0.013374495
+16 slots=3 budget=128 matches=15/15 maxKL=0.0076060205
+17 slots=3 budget=160 matches=15/15 maxKL=0.010916807
+
+[Independent build, replayed batch schedules]
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 40 KV pages, FlashAttention 2
+Trial 1: 15 tokens in 0.807025451 s (18.586774408927532 tok/s)
+flash index=0, top1=15/15, max_kl=0.0081665618
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 40 KV pages, FlashAttention 2
+Trial 1: 15 tokens in 0.665902996 s (22.525803442998775 tok/s)
+flash index=1, top1=15/15, max_kl=0.00760602054
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 2 request slots, 40 KV pages, FlashAttention 2
+Trial 1: 15 tokens in 0.514630476 s (29.147127306933918 tok/s)
+flash index=2, top1=15/15, max_kl=0.0143674113
+
+[35B Transformers reference regenerated on the A100]
+
+Loading weights:   0%|          | 0/1026 [00:00<?, ?it/s]
+Loading weights:   0%|          | 2/1026 [00:00<00:53, 19.08it/s]
+Loading weights:   1%|▏         | 14/1026 [00:00<00:19, 51.25it/s]
+Loading weights:   3%|▎         | 32/1026 [00:00<00:14, 69.29it/s]
+Loading weights:   5%|▍         | 50/1026 [00:00<00:12, 77.18it/s]
+Loading weights:   6%|▌         | 58/1026 [00:00<00:16, 60.19it/s]
+Loading weights:   8%|▊         | 83/1026 [00:01<00:11, 83.26it/s]
+Loading weights:  10%|▉         | 101/1026 [00:01<00:10, 88.66it/s]
+Loading weights:  12%|█▏        | 119/1026 [00:01<00:10, 88.64it/s]
+Loading weights:  12%|█▏        | 128/1026 [00:01<00:11, 77.89it/s]
+Loading weights:  15%|█▍        | 151/1026 [00:01<00:08, 101.08it/s]
+Loading weights:  16%|█▌        | 162/1026 [00:01<00:08, 98.44it/s] 
+Loading weights:  17%|█▋        | 173/1026 [00:02<00:10, 83.79it/s]
+Loading weights:  18%|█▊        | 188/1026 [00:02<00:10, 80.84it/s]
+Loading weights:  19%|█▉        | 197/1026 [00:02<00:11, 70.56it/s]
+Loading weights:  22%|██▏       | 221/1026 [00:02<00:11, 72.65it/s]
+Loading weights:  23%|██▎       | 239/1026 [00:03<00:10, 77.11it/s]
+Loading weights:  25%|██▌       | 257/1026 [00:03<00:09, 80.05it/s]
+Loading weights:  26%|██▌       | 266/1026 [00:03<00:10, 73.46it/s]
+Loading weights:  28%|██▊       | 290/1026 [00:03<00:08, 84.88it/s]
+Loading weights:  30%|███       | 308/1026 [00:03<00:08, 85.00it/s]
+Loading weights:  32%|███▏      | 326/1026 [00:04<00:08, 87.36it/s]
+Loading weights:  33%|███▎      | 335/1026 [00:04<00:09, 71.48it/s]
+Loading weights:  35%|███▍      | 358/1026 [00:04<00:08, 83.15it/s]
+Loading weights:  37%|███▋      | 376/1026 [00:04<00:07, 85.80it/s]
+Loading weights:  38%|███▊      | 395/1026 [00:04<00:07, 88.87it/s]
+Loading weights:  39%|███▉      | 404/1026 [00:05<00:08, 70.70it/s]
+Loading weights:  42%|████▏     | 428/1026 [00:05<00:07, 84.82it/s]
+Loading weights:  43%|████▎     | 446/1026 [00:05<00:06, 87.02it/s]
+Loading weights:  45%|████▌     | 464/1026 [00:05<00:06, 90.53it/s]
+Loading weights:  46%|████▌     | 474/1026 [00:05<00:06, 79.81it/s]
+Loading weights:  48%|████▊     | 497/1026 [00:06<00:06, 82.67it/s]
+Loading weights:  50%|█████     | 515/1026 [00:06<00:05, 85.18it/s]
+Loading weights:  52%|█████▏    | 533/1026 [00:06<00:05, 86.39it/s]
+Loading weights:  53%|█████▎    | 542/1026 [00:06<00:06, 78.63it/s]
+Loading weights:  55%|█████▌    | 566/1026 [00:06<00:05, 90.55it/s]
+Loading weights:  57%|█████▋    | 584/1026 [00:07<00:05, 83.93it/s]
+Loading weights:  59%|█████▊    | 602/1026 [00:07<00:04, 86.50it/s]
+Loading weights:  60%|█████▉    | 611/1026 [00:07<00:05, 77.39it/s]
+Loading weights:  62%|██████▏   | 635/1026 [00:07<00:04, 87.77it/s]
+Loading weights:  64%|██████▎   | 653/1026 [00:07<00:04, 91.25it/s]
+Loading weights:  65%|██████▌   | 670/1026 [00:08<00:04, 85.47it/s]
+Loading weights:  66%|██████▌   | 679/1026 [00:08<00:04, 77.04it/s]
+Loading weights:  67%|██████▋   | 687/1026 [00:08<00:04, 73.80it/s]
+Loading weights:  87%|████████▋ | 893/1026 [00:08<00:00, 464.05it/s]
+Loading weights: 100%|██████████| 1026/1026 [00:08<00:00, 119.08it/s]
+[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.
+[transformers] `chunk_gated_delta_rule` is falling back to its reference PyTorch implementation because `flash-linear-attention` is not installed. This is correct but much slower; install `flash-linear-attention` for the optimized kernel.
+
+[Regenerated full-reference SHA-256]
+38c274b8353f30a881ae5c4fe3363ee90c808b1f2f81d52c5a23b5effcf8f73b  full-ref-fresh/0.f32
+22011133571865771d82cd95b253aba64095152da89b4a2ad8dee8a9ecf807e5  full-ref-fresh/1.f32
+28f5395830d4d7fc6b41c4ed273c2a9d98e4a30e3e2326f11dd95532b5effa1f  full-ref-fresh/2.f32
+04b67fcd0b0517ce46a091a4d48a3843a797b043c1ed482983e846ba087fc6d9  full-ref-fresh/3.f32

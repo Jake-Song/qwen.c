@@ -15,7 +15,7 @@ struct Options {
     uint64_t seed = 0;
     bool serve = false;
     bool inspect = false, ignore_eos = false, warmup = false, profile_moe = false,
-         exact_tiles = false, profile_phases = false;
+         exact_tiles = false, profile_phases = false, flash_attention = false;
 };
 
 struct Request {
@@ -44,8 +44,10 @@ struct ScheduledBatch {
 class Scheduler {
     Engine& engine;
     int max_rows;
-    std::vector<int> slots, pages;
+    // Free slots, and free KV pages in blocks of engine.page_group pages.
+    std::vector<int> slots, blocks;
     std::list<Sequence> active;
+    int required_blocks(const Request&) const;
 
 public:
     Scheduler(Engine&, int max_rows);
@@ -57,7 +59,7 @@ public:
     bool cancel(const json& id);
     ScheduledBatch next_batch();
     int free_slots() const { return slots.size(); }
-    int free_pages() const { return pages.size(); }
+    int free_pages() const { return blocks.size() * engine.page_group; }
     int running() const { return active.size(); }
 };
 

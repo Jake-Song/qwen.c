@@ -122,149 +122,334 @@ __global__ void prepare_attention(const B* proj, const Row* rows, const int* pag
     dst[kvwidth] = base[off + kvwidth + i];
 }
 
-__device__ inline float warp_max(float x) {
-    for (int s = 16; s; s /= 2)
-        x = fmaxf(x, __shfl_xor_sync(0xffffffff, x, s));
+__device__ inline unsigned shared_address(const void* p) {
+    return unsigned(__cvta_generic_to_shared(p));
+}
+// Copy 16 bytes to shared memory without waiting; fill zeros instead when `valid` is false.
+__device__ inline void copy_async(void* dst, const void* src, bool valid) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(shared_address(dst)),
+                 "l"(src), "r"(valid ? 16 : 0)
+                 : "memory");
+}
+__device__ inline void commit_async() {
+    asm volatile("cp.async.commit_group;\n" ::: "memory");
+}
+// Wait until at most `Pending` of the most recent groups of copies are still in flight.
+template <int Pending>
+__device__ inline void wait_async() {
+    asm volatile("cp.async.wait_group %0;\n" ::"n"(Pending) : "memory");
+}
+// Four 8x8 BF16 matrices; lane l gives the address of row l % 8 of matrix l / 8.
+__device__ inline void load_matrices(unsigned* a, const B* p) {
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+                 : "=r"(a[0]), "=r"(a[1]), "=r"(a[2]), "=r"(a[3])
+                 : "r"(shared_address(p))
+                 : "memory");
+}
+__device__ inline void load_matrices_transposed(unsigned* a, const B* p) {
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+                 : "=r"(a[0]), "=r"(a[1]), "=r"(a[2]), "=r"(a[3])
+                 : "r"(shared_address(p))
+                 : "memory");
+}
+// c += a b for one m16n8k16 tile: BF16 inputs, FP32 accumulation.
+__device__ inline void mma(float* c, const unsigned* a, unsigned b0, unsigned b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, "
+                 "{%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
+                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+// Transpose an 8x8 BF16 matrix held one pair per lane: lane l holds row l / 4, columns
+// 2 (l % 4) and 2 (l % 4) + 1, before and after.
+__device__ inline unsigned transpose8x8(unsigned x) {
+    unsigned y;
+    asm volatile("movmatrix.sync.aligned.m8n8.trans.b16 %0, %1;\n" : "=r"(y) : "r"(x));
+    return y;
+}
+__device__ inline unsigned pack_bf16(float lo, float hi) {
+    __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
+    return *reinterpret_cast<unsigned*>(&v);
+}
+__device__ inline float2 unpack_bf16(unsigned w) {
+    return __bfloat1622float2(*reinterpret_cast<__nv_bfloat162*>(&w));
+}
 
-    return x;
+// Full attention on tensor cores. A block serves one query tile, one KV head and a range of
+// 32-key stages. A query tile is one row, or up to 8 consecutive rows of one sequence (a prefill
+// chunk); single-row and multi-row tiles are launched as separate kernels, since a multi-row
+// tile needs more registers than two blocks per SM allow. Blocks run split-major, and the engine
+// orders tiles longest first, so the shortest blocks finish the launch.
+//
+// The products are taken transposed, S^T = K Q^T and O^T += V^T P^T, so the 8 columns of each
+// m16n8k16 product are the query heads of the group (padded with zero queries) and a single
+// token fills every product. While a stage is used, the next ones are copied in with cp.async
+// (one ahead for single rows, which run two blocks per SM, and three ahead for multi-row tiles).
+//
+// With one token, warp w scores the 16 keys w % 2 of each stage and accumulates a quarter of
+// the head dimensions; the four warps of a key half compute the same scores, and the two halves
+// are merged at the end. With several tokens, warp w serves token w over the whole stage.
+// Weights are rounded to BF16 for the PV product, and the softmax sum adds the rounded weights.
+// Maxima are kept in log2 units. With several splits per row, each block stores its unnormalized
+// output and (maximum, sum) for merge_attention.
+struct QueryTile {
+    int first, count;
+};
+constexpr int attention_stage = 32, attention_warps = 8, attention_max_group = 8,
+              attention_max_tokens = attention_warps;
+
+// Stage buffers of K and V rows, each padded by 8 values so ldmatrix rows fall in distinct banks.
+// The same memory holds the per-warp outputs for the final merge.
+template <bool Single>
+constexpr int attention_stages = Single ? 2 : 4;
+template <int D, bool Single>
+__host__ __device__ constexpr int attention_smem_bytes() {
+    return attention_stages<Single> * 2 * attention_stage * (D + 8) * int(sizeof(B));
 }
-__device__ inline void unpack(unsigned word, float* x) {
-    x[0] = __uint_as_float(word << 16);
-    x[1] = __uint_as_float(word & 0xffff0000u);
-}
-// Convert N consecutive BF16 values, aligned to 2N bytes, to FP32.
-template <int N>
-__device__ inline void load_bf16(const B* p, float* x) {
-    if constexpr (N == 8) {
-        uint4 w = *reinterpret_cast<const uint4*>(p);
-        unpack(w.x, x);
-        unpack(w.y, x + 2);
-        unpack(w.z, x + 4);
-        unpack(w.w, x + 6);
-    } else if constexpr (N == 4) {
-        uint2 w = *reinterpret_cast<const uint2*>(p);
-        unpack(w.x, x);
-        unpack(w.y, x + 2);
-    } else if constexpr (N == 2) {
-        unpack(*reinterpret_cast<const unsigned*>(p), x);
-    } else {
-        x[0] = f(p[0]);
+
+template <int D, bool Single>
+__device__ inline void attention_tile(unsigned char* smem, const B* q, const Row* rows,
+                                      QueryTile tile, const int* pages, const B* cache, int kv,
+                                      int kvh, int group, int page_stride, int first, int end) {
+    constexpr int T = attention_stage, stride = D + 8, C = D / 8, steps = D / 16, pitch = D + 4;
+    constexpr int stages = attention_stages<Single>,
+                  outputs = attention_max_tokens * attention_max_group * pitch;
+    constexpr int quarters = steps < 4 ? steps : 4, per = steps / quarters;
+    // 16-key tiles scored and 16-dimension tiles accumulated by one warp per stage.
+    constexpr int key_tiles = Single ? 1 : T / 16, dim_tiles = Single ? per : steps;
+    B* buffers = reinterpret_cast<B*>(smem);
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, r = lane / 4, c = lane % 4;
+    const int heads = kvh * group, kvwidth = kvh * D;
+    const int token = Single ? 0 : warp, half = Single ? warp % 2 : 0,
+              quarter = Single ? warp / 2 : 0, dim0 = quarter * per * 16;
+    const bool scores = token < tile.count, accumulates = scores && quarter < quarters;
+    const int row = tile.first + min(token, tile.count - 1), pos = rows[row].pos;
+    const int slot = rows[tile.first].slot, last = rows[tile.first + tile.count - 1].pos;
+    const float scale = rsqrtf(float(D)) * 1.44269504f;
+
+    // B fragments of Q^T: head r of the group, dimensions 16k + 2c, +1 and 16k + 2c + 8, +9.
+    unsigned query[steps][2];
+    const bool head = scores && r < group;
+    const B* own = q + (size_t(row) * heads + kv * group + min(r, group - 1)) * D + 2 * c;
+
+#pragma unroll
+    for (int k = 0; k < steps; ++k) {
+        query[k][0] = head ? *reinterpret_cast<const unsigned*>(own + 16 * k) : 0u;
+        query[k][1] = head ? *reinterpret_cast<const unsigned*>(own + 16 * k + 8) : 0u;
+    }
+
+    // Copy stage `index` into buffer `b`. Positions past the tile are zero-filled and never look
+    // up the page table.
+    auto issue = [&](int index, int b) {
+        B* dst = buffers + b * 2 * T * stride;
+
+#pragma unroll
+        for (int j = 0; j < 2 * T * C / (32 * attention_warps); ++j) {
+            const int i = threadIdx.x + j * 32 * attention_warps;
+            const int value = i / (T * C), key = i / C % T, chunk = i % C, at = index * T + key;
+            const B* src = cache;
+
+            if (at <= last)
+                src += (size_t(pages[slot * page_stride + at / page_size]) * page_size +
+                        at % page_size) * 2 * kvwidth + value * kvwidth + kv * D + chunk * 8;
+
+            copy_async(dst + (value * T + key) * stride + chunk * 8, src, at <= last);
+        }
+
+        commit_async();
+    };
+
+    float peak[2] = {-CUDART_INF_F, -CUDART_INF_F}, total[2] = {0, 0}, acc[dim_tiles][4] = {};
+
+#pragma unroll
+    for (int j = 0; j < stages - 1; ++j)
+        if (first + j < end)
+            issue(first + j, j);
+        else
+            commit_async();
+
+    for (int index = first; index < end; ++index) {
+        // After the barrier, every warp is done with the buffer used in the previous iteration.
+        wait_async<stages - 2>();
+        __syncthreads();
+        const int ahead = index + stages - 1;
+
+        if (ahead < end)
+            issue(ahead, (ahead - first) % stages);
+        else
+            commit_async();
+
+        const B* keys = buffers + (index - first) % stages * 2 * T * stride;
+        const B* values = keys + T * stride;
+
+        if (scores) {
+            // A fragments of K: lane l addresses key l % 8 + 8 (l / 8 % 2), dimensions 8 (l / 16).
+            const B* kp =
+                keys + (half * 16 + lane % 8 + 8 * (lane / 8 % 2)) * stride + 8 * (lane / 16);
+            float s[key_tiles][4] = {};
+
+#pragma unroll
+            for (int k = 0; k < steps; ++k)
+#pragma unroll
+                for (int t = 0; t < key_tiles; ++t) {
+                    unsigned a[4];
+                    load_matrices(a, kp + t * 16 * stride + 16 * k);
+                    mma(s[t], a, query[k][0], query[k][1]);
+                }
+
+            // s[t][i] scores key 16t + r + 8 (i / 2) of this warp's keys for head 2c + i % 2.
+            float top[2] = {peak[0], peak[1]};
+            const int base = index * T + half * 16 + r;
+
+#pragma unroll
+            for (int t = 0; t < key_tiles; ++t)
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    s[t][i] = base + 16 * t + 8 * (i / 2) <= pos ? s[t][i] * scale : -CUDART_INF_F;
+                    top[i % 2] = fmaxf(top[i % 2], s[t][i]);
+                }
+
+            float shift[2];
+
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+#pragma unroll
+                for (int m = 4; m < 32; m *= 2)
+                    top[h] = fmaxf(top[h], __shfl_xor_sync(0xffffffff, top[h], m));
+
+                // While every key so far is masked, weights and the shrink factor are zero.
+                shift[h] = top[h] == -CUDART_INF_F ? 0.0f : top[h];
+                const float shrink = exp2f(peak[h] - shift[h]);
+                peak[h] = top[h];
+                total[h] *= shrink;
+
+#pragma unroll
+                for (int t = 0; t < dim_tiles; ++t) {
+                    acc[t][h] *= shrink;
+                    acc[t][h + 2] *= shrink;
+                }
+            }
+
+            unsigned weights[key_tiles][2];
+
+#pragma unroll
+            for (int t = 0; t < key_tiles; ++t) {
+                weights[t][0] = pack_bf16(exp2f(s[t][0] - shift[0]), exp2f(s[t][1] - shift[1]));
+                weights[t][1] = pack_bf16(exp2f(s[t][2] - shift[0]), exp2f(s[t][3] - shift[1]));
+                const float2 lo = unpack_bf16(weights[t][0]), hi = unpack_bf16(weights[t][1]);
+                total[0] += lo.x + hi.x;
+                total[1] += lo.y + hi.y;
+            }
+
+            if (accumulates) {
+                // A fragments of V^T: lane l addresses key l % 8 + 8 (l / 16), dimensions
+                // 8 (l / 8 % 2). B fragments of P^T are the transposed 8x8 weight blocks.
+                const B* vp = values + (half * 16 + lane % 8 + 8 * (lane / 16)) * stride +
+                              8 * (lane / 8 % 2) + dim0;
+
+#pragma unroll
+                for (int t = 0; t < key_tiles; ++t) {
+                    const unsigned b0 = transpose8x8(weights[t][0]),
+                                   b1 = transpose8x8(weights[t][1]);
+
+#pragma unroll
+                    for (int m = 0; m < dim_tiles; ++m) {
+                        unsigned a[4];
+                        load_matrices_transposed(a, vp + t * 16 * stride + 16 * m);
+                        mma(acc[m], a, b0, b1);
+                    }
+                }
+            }
+        }
+    }
+
+    // Once every warp is past its last read, the stage buffers hold one output per (part, head):
+    // part is the key half with one token, else the token. Copies issued past `end` were empty.
+    __syncthreads();
+
+#pragma unroll
+    for (int h = 0; h < 2; ++h)
+#pragma unroll
+        for (int m = 4; m < 32; m *= 2)
+            total[h] += __shfl_xor_sync(0xffffffff, total[h], m);
+
+    if (!accumulates)
+        return;
+
+    const int part = Single ? half : token;
+    float* merged = reinterpret_cast<float*>(smem) + part * attention_max_group * pitch;
+
+#pragma unroll
+    for (int m = 0; m < dim_tiles; ++m)
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+            merged[(2 * c + i % 2) * pitch + dim0 + 16 * m + r + 8 * (i / 2)] = acc[m][i];
+
+    if (quarter == 0 && r == 0) {
+        float2* states = reinterpret_cast<float2*>(reinterpret_cast<float*>(smem) + outputs);
+        states[part * attention_max_group + 2 * c] = make_float2(peak[0], total[0]);
+        states[part * attention_max_group + 2 * c + 1] = make_float2(peak[1], total[1]);
     }
 }
 
-// One block serves one query row, one KV head and a range of 32-key tiles. Warp w handles query
-// head kv * group + w, so the heads that share a KV head read each K and V tile once. While
-// scoring, lane j owns key j of the tile; while accumulating, it owns D / 32 head dimensions.
-// With several splits per row, each block stores its unnormalized output, running maximum and
-// sum for merge_attention.
-constexpr int attention_tile = 32, attention_max_group = 8;
-
-template <int D>
-__global__ void __launch_bounds__(32 * attention_max_group)
-    attention(const B* q, const B* proj, const Row* rows, const int* pages, const B* cache, B* out,
-              float* partial, float2* stats, int kvh, int page_stride, int span) {
-    constexpr int T = attention_tile, C = D / 8, stride = D + 8, per = D / 32;
-    __shared__ __align__(16) B keys[T * stride];
-    __shared__ __align__(16) B values[T * D];
-    __shared__ __align__(16) float query[attention_max_group * D];
-    const int group = blockDim.x / 32, heads = kvh * group, kvwidth = kvh * D;
-    const int row = blockIdx.x, kv = blockIdx.y, lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    const Row r = rows[row];
-    const int first = blockIdx.z * span, end = min(first + span, r.pos / T + 1);
+// Grid: (split, KV head, tile).
+template <int D, bool Single>
+__global__ void __launch_bounds__(32 * attention_warps, Single ? 2 : 1)
+    attention(const B* q, const B* proj, const Row* rows, const QueryTile* tiles, const int* pages,
+              const B* cache, B* out, float* partial, float2* stats, int kvh, int group,
+              int page_stride, int span) {
+    constexpr int pitch = D + 4, outputs = attention_max_tokens * attention_max_group * pitch;
+    static_assert(D % 32 == 0, "head_dim must be a multiple of 32");
+    static_assert(outputs * 4 + attention_max_tokens * attention_max_group * 8 <=
+                      attention_smem_bytes<D, Single>(),
+                  "merge buffers must fit in the stage buffers");
+    extern __shared__ __align__(16) unsigned char smem[];
+    const QueryTile tile = tiles[blockIdx.z];
+    const int kv = blockIdx.y, heads = kvh * group;
+    const int last = rows[tile.first + tile.count - 1].pos;
+    const int first = blockIdx.x * span, end = min(first + span, last / attention_stage + 1);
 
     if (first >= end)
         return;
 
-    for (int i = threadIdx.x; i < group * C; i += blockDim.x)
-        load_bf16<8>(q + (size_t(row) * heads + kv * group) * D + i * 8, query + i * 8);
+    attention_tile<D, Single>(smem, q, rows, tile, pages, cache, kv, kvh, group, page_stride,
+                              first, end);
+    __syncthreads();
+    const float* merged = reinterpret_cast<const float*>(smem);
+    const float2* states = reinterpret_cast<const float2*>(merged + outputs);
+    const int parts = Single ? 2 : 1;
 
-    const float* own = query + warp * D;
-    float peak = -CUDART_INF_F, total = 0, acc[per] = {};
+    // Thread i takes dimension i % D, so stores are coalesced.
+    for (int i = threadIdx.x; i < tile.count * group * D; i += blockDim.x) {
+        const int d = i % D, h = i / D % group, t = i / (D * group), row = tile.first + t;
+        const int part = Single ? 0 : t;
+        float top = -CUDART_INF_F, sum = 0, value = 0;
 
-    for (int tile = first; tile < end; ++tile) {
-        const int base = tile * T;
-        __syncthreads();
+        for (int j = 0; j < parts; ++j)
+            top = fmaxf(top, states[(part + j) * attention_max_group + h].x);
 
-        // Positions past the row are zero-filled and never look up the page table.
-        for (int i = threadIdx.x; i < 2 * T * C; i += blockDim.x) {
-            int value = i / (T * C), key = i / C % T, chunk = i % C, pos = base + key;
-            uint4 data = make_uint4(0, 0, 0, 0);
-
-            if (pos <= r.pos) {
-                size_t token = size_t(pages[r.slot * page_stride + pos / page_size]) * page_size +
-                               pos % page_size;
-                data = *reinterpret_cast<const uint4*>(cache + token * 2 * kvwidth +
-                                                       value * kvwidth + kv * D + chunk * 8);
+        // A token of a split tile can have no keys in this range; merge_attention skips it.
+        if (top != -CUDART_INF_F)
+            for (int j = 0; j < parts; ++j) {
+                const float2 st = states[(part + j) * attention_max_group + h];
+                const float a = exp2f(st.x - top);
+                sum += a * st.y;
+                value += a * merged[((part + j) * attention_max_group + h) * pitch + d];
             }
 
-            B* dst = value ? values + key * D : keys + key * stride;
-            *reinterpret_cast<uint4*>(dst + chunk * 8) = data;
-        }
+        const int g = kv * group + h;
 
-        __syncthreads();
-        float score = -CUDART_INF_F;
+        if (gridDim.x == 1) {
+            const float gate = f(proj[size_t(row) * 2 * (heads + kvh) * D + (2 * g + 1) * D + d]);
+            out[(size_t(row) * heads + g) * D + d] =
+                bf(rounded(value / sum) * rounded(sigmoid(gate)));
+        } else {
+            const size_t s = ((size_t(row) * kvh + kv) * gridDim.x + blockIdx.x) * group + h;
+            partial[s * D + d] = value;
 
-        if (base + lane <= r.pos) {
-            float s[4] = {};
-
-#pragma unroll
-            for (int c = 0; c < C; ++c) {
-                float k[8];
-                load_bf16<8>(keys + lane * stride + c * 8, k);
-                float4 a = *reinterpret_cast<const float4*>(own + c * 8);
-                float4 b = *reinterpret_cast<const float4*>(own + c * 8 + 4);
-                s[0] = fmaf(a.x, k[0], fmaf(b.x, k[4], s[0]));
-                s[1] = fmaf(a.y, k[1], fmaf(b.y, k[5], s[1]));
-                s[2] = fmaf(a.z, k[2], fmaf(b.z, k[6], s[2]));
-                s[3] = fmaf(a.w, k[3], fmaf(b.w, k[7], s[3]));
-            }
-
-            score = (s[0] + s[1] + (s[2] + s[3])) * rsqrtf(float(D));
-        }
-
-        // Key 0 of every visited tile is in range, so the tile maximum is finite.
-        float next = fmaxf(peak, warp_max(score));
-        float shrink = expf(peak - next), weight = expf(score - next);
-        total = total * shrink + warp_sum(weight);
-        peak = next;
-
-#pragma unroll
-        for (int j = 0; j < per; ++j)
-            acc[j] *= shrink;
-
-        const int count = min(T, r.pos - base + 1);
-
-        for (int key = 0; key < count; ++key) {
-            float p = __shfl_sync(0xffffffff, weight, key), v[per];
-            load_bf16<per>(values + key * D + lane * per, v);
-
-#pragma unroll
-            for (int j = 0; j < per; ++j)
-                acc[j] = fmaf(p, v[j], acc[j]);
+            if (!d)
+                stats[s] = make_float2(top, sum);
         }
     }
-
-    const int h = kv * group + warp;
-
-    if (gridDim.z == 1) {
-        const B* gate = proj + size_t(row) * 2 * (heads + kvh) * D + (2 * h + 1) * D + lane * per;
-
-#pragma unroll
-        for (int j = 0; j < per; ++j)
-            out[(size_t(row) * heads + h) * D + lane * per + j] =
-                bf(rounded(acc[j] / total) * rounded(sigmoid(f(gate[j]))));
-
-        return;
-    }
-
-    size_t slot = ((size_t(row) * kvh + kv) * gridDim.z + blockIdx.z) * group + warp;
-
-#pragma unroll
-    for (int j = 0; j < per; ++j)
-        partial[slot * D + lane * per + j] = acc[j];
-
-    if (!lane)
-        stats[slot] = make_float2(peak, total);
 }
 
 // Combine the splits of one query head and apply its output gate. Thread i owns dimension i.
@@ -272,7 +457,7 @@ __global__ void merge_attention(const float* partial, const float2* stats, const
                                 const Row* rows, B* out, int kvh, int group, int splits,
                                 int span) {
     const int row = blockIdx.x, h = blockIdx.y, i = threadIdx.x, d = blockDim.x;
-    const int heads = kvh * group, used = (rows[row].pos / attention_tile + span) / span;
+    const int heads = kvh * group, used = (rows[row].pos / attention_stage + span) / span;
     const size_t first = (size_t(row) * kvh + h / group) * splits * group + h % group;
     float peak = -CUDART_INF_F, total = 0, sum = 0;
 
@@ -281,13 +466,21 @@ __global__ void merge_attention(const float* partial, const float2* stats, const
 
     for (int s = 0; s < used; ++s) {
         float2 st = stats[first + s * group];
-        float a = expf(st.x - peak);
+        float a = exp2f(st.x - peak);
         total += a * st.y;
         sum += a * partial[(first + s * group) * d + i];
     }
 
     float gate = f(proj[size_t(row) * 2 * (heads + kvh) * d + (2 * h + 1) * d + i]);
     out[(size_t(row) * heads + h) * d + i] = bf(rounded(sum / total) * rounded(sigmoid(gate)));
+}
+
+// Apply the output gate to FlashAttention's BF16 outputs, rounding as merge_attention does.
+__global__ void gate_attention(B* out, const B* proj, int heads, int kvh) {
+    const int row = blockIdx.x, h = blockIdx.y, i = threadIdx.x, d = blockDim.x;
+    const float gate = f(proj[size_t(row) * 2 * (heads + kvh) * d + (2 * h + 1) * d + i]);
+    B& value = out[(size_t(row) * heads + h) * d + i];
+    value = bf(f(value) * rounded(sigmoid(gate)));
 }
 
 __global__ void convolution(const B* proj, const B* weights, B* history, B* values,

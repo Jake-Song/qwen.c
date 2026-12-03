@@ -65,6 +65,8 @@ static Options options(int argc, char** argv) {
             o.profile_moe = true;
         else if (flag == "--moe-exact-tiles")
             o.exact_tiles = true;
+        else if (flag == "--flash-attention")
+            o.flash_attention = true;
         else if (flag == "--profile-phases")
             o.profile_phases = true;
         else if (flag == "--memory-fraction")
@@ -90,7 +92,7 @@ static Options options(int argc, char** argv) {
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                    "       [--serve [--max-waiting N]]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
-                   "       [--moe-exact-tiles] [--profile-moe] [--profile-phases]\n";
+                   "       [--moe-exact-tiles] [--flash-attention] [--profile-moe] [--profile-phases]\n";
             std::exit(0);
         } else
             throw std::runtime_error("unknown option " + flag);
@@ -403,7 +405,8 @@ int main(int argc, char** argv) {
 
         o.context = std::min(o.context, model.c.max_context);
         if (o.serve) {
-            Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.exact_tiles);
+            Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.exact_tiles,
+                          o.flash_attention);
             serve(engine, model.c, o);
             return 0;
         }
@@ -423,7 +426,7 @@ int main(int argc, char** argv) {
             return 0;
 
         int seqs = std::min<size_t>(o.seqs, requests.size());
-        Engine engine(model, seqs, o.rows, o.context, o.fraction, o.exact_tiles);
+        Engine engine(model, seqs, o.rows, o.context, o.fraction, o.exact_tiles, o.flash_attention);
 
         if (!o.dump.empty())
             fs::create_directories(o.dump);
@@ -456,6 +459,7 @@ int main(int argc, char** argv) {
                         {"context", o.context},
                         {"requests", requests.size()},
                         {"moe_exact_tiles", o.exact_tiles},
+                        {"flash_attention", o.flash_attention},
                         {"profile_moe", o.profile_moe},
                         {"profile_phases", o.profile_phases},
                         {"trials", json::array()}};

@@ -1,0 +1,32 @@
+[Unprofiled, warmup then three trials]
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 13852 KV pages, exact MoE tiles, FlashAttention 2
+Trial 1: 133966 tokens in 116.551092163 s (1149.4186584939482 tok/s)
+Trial 2: 133966 tokens in 116.732363534 s (1147.6337490672024 tok/s)
+Trial 3: 133966 tokens in 116.939330427 s (1145.6025916244578 tok/s)
+1147.63 output tokens/s
+  decode     994 steps    28.62 s  p50    27.24 ms  decode  25184  prefill      0
+  decode80  1182 steps    61.10 s  p50    47.73 ms  decode  94560  prefill      0
+  mixed      187 steps    26.70 s  p50   137.64 ms  decode  13966  prefill 140779
+  prefill      1 steps     0.22 s  p50   222.79 ms  decode      0  prefill   2048
+
+[Phase profile, warmup then one trial]
+Loaded 693 tensors on NVIDIA A100 80GB PCIe, 80 request slots, 13852 KV pages, exact MoE tiles, FlashAttention 2
+Trial 1: 133966 tokens in 117.925178916 s (1136.0254123118707 tok/s)
+1136.03 output tokens/s
+  decode     994 steps    29.02 s  p50    27.56 ms  decode  25184  prefill      0  gpu delta_net=5.12 embed=0.01 full_attention=1.43 head_and_sampling=0.72 moe_after_delta_net=16.31 moe_after_full_attention=5.37 total=28.96  host_enqueue=27.14 (p50 26.31 ms, 0.957 of gpu)
+  decode80  1182 steps    61.22 s  p50    47.98 ms  decode  94560  prefill      0  gpu delta_net=12.53 embed=0.01 full_attention=2.58 head_and_sampling=1.09 moe_after_delta_net=33.67 moe_after_full_attention=10.98 total=60.87  host_enqueue=58.85 (p50 46.18 ms, 0.964 of gpu)
+  mixed      187 steps    26.94 s  p50   131.86 ms  decode  13966  prefill 140779  gpu delta_net=12.93 embed=0.00 full_attention=0.91 head_and_sampling=0.17 moe_after_delta_net=9.90 moe_after_full_attention=2.98 total=26.89  host_enqueue=26.48 (p50 129.68 ms, 0.984 of gpu)
+  prefill      1 steps     0.22 s  p50   223.97 ms  decode      0  prefill   2048  gpu delta_net=0.11 embed=0.00 full_attention=0.01 head_and_sampling=0.00 moe_after_delta_net=0.08 moe_after_full_attention=0.03 total=0.22  host_enqueue=0.22 (p50 220.96 ms, 0.987 of gpu)
+
+[Flash-only attention microbenchmark]
+GPU NVIDIA A100 80GB PCIe, SM80, L2 40 MB
+preheat: SM clock 1410 MHz after 3 s
+{"case":"decode80 ctx 1-1719 (mean 860)","rows":80,"iterations":20,"flash_ms":0.13900799,"single":80,"splits":3,"chunks":0,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"decode80 ctx 2048","rows":80,"iterations":20,"flash_ms":0.25318402,"single":80,"splits":3,"chunks":0,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"decode16 ctx 1024","rows":16,"iterations":20,"flash_ms":0.05514240,"single":16,"splits":8,"chunks":0,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"single ctx 128","rows":1,"iterations":20,"flash_ms":0.02042880,"single":1,"splits":2,"chunks":0,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"single ctx 1024","rows":1,"iterations":20,"flash_ms":0.02396160,"single":1,"splits":16,"chunks":0,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"single ctx 3072","rows":1,"iterations":20,"flash_ms":0.03415040,"single":1,"splits":48,"chunks":0,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"single ctx 8192","rows":1,"iterations":20,"flash_ms":0.06307840,"single":1,"splits":128,"chunks":0,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"prefill 2048 rows","rows":2048,"iterations":5,"flash_ms":0.32051200,"single":0,"splits":1,"chunks":1,"sm_clock_min_mhz":1410,"sm_clock_max_mhz":1410}
+{"case":"mixed 48 decode + 4x500 prefill","rows":2048,"iterations":5,"flash_ms":0.21360640,"single":48,"splits":5,"chunks":4,"sm_clock_min_mhz":1395,"sm_clock_max_mhz":1395}

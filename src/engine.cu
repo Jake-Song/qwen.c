@@ -1,3 +1,4 @@
+#include "flash_attention.hpp"
 #include "kernels.cuh"
 #include <cublas_v2.h>
 #include <algorithm>
@@ -176,18 +177,28 @@ public:
 };
 using ExpertEvents = std::array<Event, 5>;
 
-using AttentionKernel = void (*)(const B*, const B*, const Row*, const int*, const B*, B*, float*,
-                                 float2*, int, int, int);
-AttentionKernel attention_kernel(int head_dim) {
+using AttentionKernel = void (*)(const B*, const B*, const Row*, const QueryTile*, const int*,
+                                 const B*, B*, float*, float2*, int, int, int, int);
+// Kernels for single-row and multi-row query tiles, and their dynamic shared memory.
+struct AttentionKernels {
+    AttentionKernel single, multi;
+    int single_smem, multi_smem;
+};
+template <int D>
+AttentionKernels attention_kernels() {
+    return {attention<D, true>, attention<D, false>, attention_smem_bytes<D, true>(),
+            attention_smem_bytes<D, false>()};
+}
+AttentionKernels attention_kernel(int head_dim) {
     switch (head_dim) {
     case 32:
-        return attention<32>;
+        return attention_kernels<32>();
     case 64:
-        return attention<64>;
+        return attention_kernels<64>();
     case 128:
-        return attention<128>;
+        return attention_kernels<128>();
     case 256:
-        return attention<256>;
+        return attention_kernels<256>();
     }
 
     throw std::runtime_error("full attention supports head_dim 32, 64, 128 or 256");
@@ -214,22 +225,39 @@ struct Engine::Impl {
     // Multi-row exact-tile batches read the routed tile count before the expert GEMMs.
     bool exact_tiles;
     int* host_tiles = nullptr;
-    // Full attention splits each row's key tiles into `attention_splits` ranges of
-    // `attention_span` tiles when the step has too few (row, KV head) pairs to fill the GPU.
-    AttentionKernel attend;
-    int attention_target = 0, attention_splits = 1, attention_span = 1;
+    // Full attention runs one block per (query tile, KV head, split). A query tile is a decode
+    // row or up to 8 consecutive rows of a prefill chunk; the `single_tiles` single-row tiles come
+    // first. Key stages are split into `attention_splits` ranges of `attention_span` stages when
+    // the step has too few (tile, KV head) pairs to fill the GPU.
+    AttentionKernels attend;
+    int attention_target = 0, attention_splits = 1, attention_span = 1, single_tiles = 0;
     size_t attention_slots = 0;
+    std::vector<QueryTile> query_tiles;
+    Device<QueryTile> attention_tiles;
     Device<float> attention_partial;
     Device<float2> attention_stats;
+    // With --flash-attention, FlashAttention 2 runs each step as up to two calls: the leading
+    // single rows (decode) with their query heads folded into rows, then the remaining runs of
+    // consecutive positions as causal chunks. It reads the cache in blocks of `page_group` pages,
+    // so the scheduler hands out such blocks whole; `slot_pages` keeps each slot's pages for the
+    // block tables.
+    bool flash;
+    int page_group = 1, sms = 0;
+    size_t flash_split_rows = 0;
+    FlashCall flash_single{}, flash_runs{};
+    std::vector<std::vector<int>> slot_pages;
+    std::vector<int> flash_host;
+    Device<int> flash_index;
+    Device<float> flash_lse, flash_accum, flash_lse_accum;
     // Start, after embedding, after each layer's mixer and MoE, after the head.
     std::unique_ptr<Event[]> phase_events;
 
     Impl(const Checkpoint& model, int seqs, int max_tokens, int limit, double memory_fraction,
-         bool exact_tiles)
+         bool exact_tiles, bool flash_attention)
         : c(model.c), max_rows(max_tokens), max_seqs(std::min(seqs, max_tokens)),
           page_stride(ceildiv(limit, page_size)),
-          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8),
-          exact_tiles(exact_tiles) {
+          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), exact_tiles(exact_tiles),
+          flash(flash_attention) {
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
 
@@ -246,16 +274,38 @@ struct Engine::Impl {
             throw std::runtime_error("batch exceeds kernel index range");
 
         const int group = c.heads / c.kv_heads;
-        attend = attention_kernel(c.head_dim);
+        sms = gpu.multiProcessorCount;
 
-        if (group > attention_max_group)
-            throw std::runtime_error("full attention supports at most 8 query heads per KV head");
+        if (flash) {
+            if (!flash_supports(c.head_dim) || c.heads % c.kv_heads)
+                throw std::runtime_error("FlashAttention supports head_dim 32, 64, 128 or 256");
 
-        // Aim for about two waves of attention blocks; partial outputs cover twice that many.
-        int resident = 0;
-        CUDA(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident, attend, 32 * group, 0));
-        attention_target = 2 * std::max(1, resident) * gpu.multiProcessorCount;
-        attention_slots = 2 * size_t(attention_target);
+            page_group = flash_block_tokens(c.head_dim) / page_size;
+            page_stride = ceildiv(page_stride, page_group) * page_group;
+            // Partial results of up to eight waves of split blocks (two per SM, each one row of
+            // a KV head's query heads); FlashAttention's heuristic picks fewer in practice, and a
+            // step that would need more gets fewer splits.
+            flash_split_rows = 16 * size_t(sms) * group;
+        } else {
+            attend = attention_kernel(c.head_dim);
+
+            if (group > attention_max_group)
+                throw std::runtime_error(
+                    "full attention supports at most 8 query heads per KV head");
+
+            CUDA(cudaFuncSetAttribute(attend.single, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                      attend.single_smem));
+            CUDA(cudaFuncSetAttribute(attend.multi, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                      attend.multi_smem));
+
+            // Aim for about two waves of single-row blocks, the ones split in decode steps;
+            // partial outputs cover twice that many.
+            int resident = 0;
+            CUDA(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &resident, attend.single, 32 * attention_warps, attend.single_smem));
+            attention_target = 2 * std::max(1, resident) * sms;
+            attention_slots = 2 * size_t(attention_target);
+        }
 
         Reader reader(model);
         std::string base = "model.language_model.";
@@ -326,8 +376,18 @@ struct Engine::Impl {
         pointers.allocate(6 * max_tiles);
         logits.allocate(size_t(max_seqs) * c.vocab);
         winners.allocate(size_t(max_seqs) * ceildiv(c.vocab, sample_tile));
-        attention_partial.allocate(attention_slots * group * c.head_dim);
-        attention_stats.allocate(attention_slots * group);
+        if (flash) {
+            // Block tables, key lengths and query offsets of at most one sequence per row.
+            flash_index.allocate(size_t(max_rows) * (page_stride / page_group + 2) + 1);
+            flash_lse.allocate(size_t(max_rows) * c.heads);
+            flash_accum.allocate(flash_split_rows * c.head_dim);
+            flash_lse_accum.allocate(flash_split_rows);
+        } else {
+            attention_tiles.allocate(max_rows);
+            attention_partial.allocate(attention_slots * group * c.head_dim);
+            attention_stats.allocate(attention_slots * group);
+        }
+
         sampled.allocate(max_seqs);
         page_table.allocate(size_t(max_seqs) * page_stride);
         CUDA(cudaMallocHost(&host_tiles, sizeof(int)));
@@ -353,6 +413,8 @@ struct Engine::Impl {
         page_count =
             int(page_cost ? std::min(page_cap, (available - max_seqs * slot_cost) / page_cost)
                           : page_cap);
+        page_count -= page_count % page_group;
+        slot_pages.resize(max_seqs);
 
         for (size_t i = 0; i < layers.size(); ++i) {
             auto& l = layers[i];
@@ -367,7 +429,8 @@ struct Engine::Impl {
 
         std::cerr << "Loaded " << model.tensors.size() << " tensors on " << gpu.name << ", "
                   << max_seqs << " request slots, " << page_count << " KV pages"
-                  << (exact_tiles ? ", exact MoE tiles" : "") << "\n";
+                  << (exact_tiles ? ", exact MoE tiles" : "") << (flash ? ", FlashAttention 2" : "")
+                  << "\n";
     }
     ~Impl() {
         if (host_tiles)
@@ -398,31 +461,161 @@ struct Engine::Impl {
                                                     c.eps);
         blas.linear(context.p, l.output_proj.p, branch.p, n, c.vwidth(), c.hidden);
     }
-    // Split key tiles only when (row, KV head) pairs alone cannot fill the GPU. Each split then
-    // covers about total / target tiles, and the longest row decides the split count.
+    // Group the rows into query tiles, single rows first and each kind longest first, then split
+    // key stages only when (tile, KV head) pairs alone cannot fill the GPU. Each split then covers
+    // about total / target stages, and the longest tile decides the split count.
     void plan_attention(const std::vector<Row>& batch) {
-        long long tiles = 0;
+        long long stages = 0;
         int longest = 0;
+        query_tiles.clear();
 
-        for (const auto& r : batch) {
-            int t = r.pos / attention_tile + 1;
-            tiles += t;
-            longest = std::max(longest, t);
+        for (int i = 0, n = int(batch.size()); i < n;) {
+            int j = i + 1;
+
+            while (j < n && j - i < attention_max_tokens && batch[j].slot == batch[i].slot &&
+                   batch[j].pos == batch[j - 1].pos + 1)
+                ++j;
+
+            const int s = batch[j - 1].pos / attention_stage + 1;
+            query_tiles.push_back({i, j - i});
+            stages += s;
+            longest = std::max(longest, s);
+            i = j;
         }
 
-        const size_t pairs = batch.size() * size_t(c.kv_heads);
+        auto key = [&](QueryTile t) {
+            return std::make_pair(t.count == 1, batch[t.first + t.count - 1].pos);
+        };
+        std::sort(query_tiles.begin(), query_tiles.end(),
+                  [&](QueryTile a, QueryTile b) { return key(a) > key(b); });
+        single_tiles = int(std::count_if(query_tiles.begin(), query_tiles.end(),
+                                         [](QueryTile t) { return t.count == 1; }));
+        attention_tiles.upload(query_tiles.data(), query_tiles.size());
+        const size_t pairs = query_tiles.size() * size_t(c.kv_heads);
         attention_splits = 1;
         attention_span = longest;
 
         if (pairs < size_t(attention_target)) {
-            attention_span = int(std::max(1LL, (tiles * c.kv_heads + attention_target - 1) /
+            attention_span = int(std::max(1LL, (stages * c.kv_heads + attention_target - 1) /
                                                    attention_target));
-            attention_splits = ceildiv(longest, attention_span);
+            // The workspace holds one partial output per (row, KV head, split).
+            const size_t row_pairs = std::max<size_t>(1, batch.size() * c.kv_heads);
+            const int most = int(std::min<size_t>(attention_slots / row_pairs, longest));
 
-            if (pairs * attention_splits > attention_slots) {
-                attention_splits = int(attention_slots / pairs);
-                attention_span = ceildiv(longest, attention_splits);
+            if (ceildiv(longest, attention_span) > most)
+                attention_span = ceildiv(longest, std::max(1, most));
+
+            attention_splits = ceildiv(longest, attention_span);
+        }
+    }
+    // FlashAttention's sequences are the runs of consecutive positions of one slot. Leading single
+    // rows go to `flash_single`, the other runs to `flash_runs`. Each call's table holds the query
+    // offsets of its runs (flash_runs only), the key lengths, then a row of block indices per
+    // sequence, as long as the longest sequence of the step needs.
+    void plan_flash(const std::vector<Row>& batch) {
+        const int n = int(batch.size()), tokens = page_group * page_size;
+        std::vector<std::pair<int, int>> runs;
+
+        for (int i = 0; i < n;) {
+            int j = i + 1;
+
+            while (j < n && batch[j].slot == batch[i].slot && batch[j].pos == batch[j - 1].pos + 1)
+                ++j;
+
+            runs.push_back({i, j - i});
+            i = j;
+        }
+
+        size_t singles = 0;
+
+        while (singles < runs.size() && runs[singles].second == 1)
+            ++singles;
+
+        int width = 1;
+
+        for (auto [first, count] : runs)
+            width = std::max(width, ceildiv(batch[first + count - 1].pos + 1, tokens));
+
+        FlashCall* calls[] = {&flash_single, &flash_runs};
+        size_t starts[2];
+        flash_host.clear();
+
+        for (int k = 0; k < 2; ++k) {
+            const size_t begin = k ? singles : 0, end = k ? runs.size() : singles;
+            FlashCall& call = *calls[k];
+            call = FlashCall{};
+            starts[k] = flash_host.size();
+
+            if (begin == end)
+                continue;
+
+            const size_t first = runs[begin].first;
+            call.q = work.p + first * c.qwidth();
+            call.out = context.p + first * c.qwidth();
+            call.heads = c.heads;
+            call.kv_heads = c.kv_heads;
+            call.head_dim = c.head_dim;
+            call.sequences = int(end - begin);
+            call.block_stride = width;
+            call.splits = 1;
+            call.lse = flash_lse.p;
+            call.accum = flash_accum.p;
+            call.lse_accum = flash_lse_accum.p;
+
+            if (k) {
+                flash_host.push_back(0);
+
+                for (size_t r = begin; r < end; ++r)
+                    flash_host.push_back(flash_host.back() + runs[r].second);
             }
+
+            for (size_t r = begin; r < end; ++r) {
+                const int keys = batch[runs[r].first + runs[r].second - 1].pos + 1;
+                call.rows += runs[r].second;
+                call.max_queries = std::max(call.max_queries, runs[r].second);
+                call.max_keys = std::max(call.max_keys, keys);
+                flash_host.push_back(keys);
+            }
+
+            for (size_t r = begin; r < end; ++r) {
+                const Row& last = batch[runs[r].first + runs[r].second - 1];
+                const auto& pages = slot_pages.at(last.slot);
+                const int blocks = ceildiv(last.pos + 1, tokens);
+
+                if (size_t(blocks) * page_group > pages.size())
+                    throw std::logic_error("attention reads unmapped KV pages");
+
+                for (int b = 0; b < width; ++b)
+                    flash_host.push_back(b < blocks ? pages[size_t(b) * page_group] / page_group
+                                                    : 0);
+            }
+        }
+
+        flash_index.upload(flash_host.data(), flash_host.size());
+
+        for (int k = 0; k < 2; ++k) {
+            FlashCall& call = *calls[k];
+
+            if (!call.sequences)
+                continue;
+
+            const int* table = flash_index.p + starts[k];
+
+            if (k) {
+                call.query_offsets = table;
+                table += call.sequences + 1;
+            }
+
+            call.key_lengths = table;
+            call.blocks = table + call.sequences;
+        }
+
+        if (flash_single.sequences) {
+            const size_t pairs = size_t(flash_single.sequences) * c.heads;
+            const int splits = flash_splits(flash_single.sequences, c.heads, c.kv_heads,
+                                            flash_single.max_keys, c.head_dim, sms);
+            flash_single.splits =
+                int(std::max<size_t>(1, std::min<size_t>(splits, flash_split_rows / pairs)));
         }
     }
     void full_attention(Layer& l, int n) {
@@ -431,9 +624,35 @@ struct Engine::Impl {
         prepare_attention<<<dim3(n, c.heads + c.kv_heads), 256>>>(
             proj.p, rows.p, page_table.p, l.q_norm.p, l.k_norm.p, work.p, l.kv.p, c.heads,
             c.kv_heads, c.head_dim, c.rotary_dim, c.theta, c.eps, page_stride);
-        attend<<<dim3(n, c.kv_heads, attention_splits), 32 * group>>>(
-            work.p, proj.p, rows.p, page_table.p, l.kv.p, context.p, attention_partial.p,
-            attention_stats.p, c.kv_heads, page_stride, attention_span);
+
+        if (flash) {
+            for (FlashCall* call : {&flash_single, &flash_runs})
+                if (call->sequences) {
+                    call->cache = l.kv.p;
+                    flash_attention(*call);
+                }
+
+            gate_attention<<<dim3(n, c.heads), c.head_dim>>>(context.p, proj.p, c.heads,
+                                                             c.kv_heads);
+            blas.linear(context.p, l.output_proj.p, branch.p, n, c.qwidth(), c.hidden);
+            return;
+        }
+
+        const int multi_tiles = int(query_tiles.size()) - single_tiles;
+
+        if (single_tiles)
+            attend.single<<<dim3(attention_splits, c.kv_heads, single_tiles),
+                            32 * attention_warps, attend.single_smem>>>(
+                work.p, proj.p, rows.p, attention_tiles.p, page_table.p, l.kv.p, context.p,
+                attention_partial.p, attention_stats.p, c.kv_heads, group, page_stride,
+                attention_span);
+
+        if (multi_tiles)
+            attend.multi<<<dim3(attention_splits, c.kv_heads, multi_tiles), 32 * attention_warps,
+                           attend.multi_smem>>>(
+                work.p, proj.p, rows.p, attention_tiles.p + single_tiles, page_table.p, l.kv.p,
+                context.p, attention_partial.p, attention_stats.p, c.kv_heads, group,
+                page_stride, attention_span);
 
         if (attention_splits > 1)
             merge_attention<<<dim3(n, c.heads), c.head_dim>>>(
@@ -512,9 +731,10 @@ struct Engine::Impl {
 };
 
 Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, double fraction,
-               bool exact_tiles)
-    : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, exact_tiles)),
-      slots(impl->max_seqs), pages(impl->page_count) {}
+               bool exact_tiles, bool flash_attention)
+    : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, exact_tiles,
+                                  flash_attention)),
+      slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group) {}
 Engine::~Engine() = default;
 size_t Engine::used_memory() const {
     size_t free, total;
@@ -522,7 +742,23 @@ size_t Engine::used_memory() const {
     return total - free;
 }
 void Engine::map_pages(int slot, const std::vector<int>& pages) {
-    CUDA(cudaMemcpy(impl->page_table.p + size_t(slot) * impl->page_stride, pages.data(),
+    auto& e = *impl;
+
+    if (pages.size() > size_t(e.page_stride))
+        throw std::logic_error("more KV pages than a request can use");
+
+    if (e.flash) {
+        const size_t group = e.page_group;
+
+        for (size_t i = 0; i < pages.size(); ++i)
+            if (pages.size() % group || pages[i - i % group] % group ||
+                pages[i] != pages[i - i % group] + int(i % group))
+                throw std::logic_error("FlashAttention needs KV pages in aligned blocks");
+
+        e.slot_pages.at(slot) = pages;
+    }
+
+    CUDA(cudaMemcpy(e.page_table.p + size_t(slot) * e.page_stride, pages.data(),
                     pages.size() * sizeof(int), cudaMemcpyHostToDevice));
 }
 std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
@@ -541,7 +777,12 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
     e.rows.upload(b.rows.data(), n);
     e.segments.upload(b.segments.data(), ns);
     e.samples.upload(b.samples.data(), outputs);
-    e.plan_attention(b.rows);
+
+    if (e.flash)
+        e.plan_flash(b.rows);
+    else
+        e.plan_attention(b.rows);
+
     const size_t layer_count = e.layers.size();
     Event* marks = nullptr;
     std::chrono::steady_clock::time_point issue_start, issue_end;

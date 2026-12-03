@@ -23,6 +23,8 @@ def main():
     parser.add_argument("--binary", default="./qwen35")
     parser.add_argument("--moe-exact-tiles", action="store_true",
                         help="launch only routed expert tiles, reading the count from the GPU for multi-row steps")
+    parser.add_argument("--flash-attention", action="store_true",
+                        help="run full attention with FlashAttention 2")
     parser.add_argument("--profile-moe", action="store_true",
                         help="measure MoE stages on selected 80-request decode steps")
     parser.add_argument("--profile-phases", action="store_true",
@@ -46,6 +48,8 @@ def main():
                "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", str(repeats)]
         if args.moe_exact_tiles:
             cmd.append("--moe-exact-tiles")
+        if args.flash_attention:
+            cmd.append("--flash-attention")
         if args.profile_moe:
             cmd.append("--profile-moe")
         if args.profile_phases:
