@@ -1,0 +1,299 @@
+{
+  "model": "Qwen/Qwen3.5-35B-A3B",
+  "precision": "BF16",
+  "weight_revision": "59d61f3ce65a6d9863b86d2e96597125219dc754",
+  "source_commit": "d21693ef541f477e1286d3c3a97a9a9ed0c7e263",
+  "binary_sha256": "3732d1065110792fe21f946e5723b79eddfe0815e7ed6db60f450199d291a4f8",
+  "bench_script_sha256": "2a85f482a6e08aff4d1aee3be84e47cf7bc3f44a3efb3e23ddde2db8f190f7a0",
+  "environment": {
+    "provider": "Vast.ai",
+    "instance_id": 63898375,
+    "image": "nvidia/cuda:12.8.1-runtime-ubuntu24.04",
+    "gpu": "NVIDIA A100 80GB PCIe",
+    "driver": "595.91.07",
+    "device_info": {
+      "name": "NVIDIA A100 80GB PCIe",
+      "uuid": "GPU-99203448-b550-4c4c-b298-3dac5dcb85f9",
+      "memory.total [MiB]": "81920 MiB",
+      "driver_version": "595.91.07",
+      "power.limit [W]": "300.00 W",
+      "clocks.max.sm [MHz]": "1410 MHz",
+      "clocks.max.memory [MHz]": "1512 MHz"
+    },
+    "compile_toolkit": "nvcc 12.0.140",
+    "runtime_packages": [
+      "cuda-cudart-12-8\t12.8.90-1",
+      "libcublas-12-8\t12.8.4.1-1"
+    ]
+  },
+  "workload": {
+    "sha256": "199c6f016a1bff739fe399ef430e2e67b723ccc922222a34259e5aaa10a10243",
+    "requests": 256,
+    "input_tokens_per_trial": 142827,
+    "output_tokens_per_trial": 133966,
+    "seed": 0,
+    "temperature": 0.6,
+    "ignore_eos": true
+  },
+  "latency": {
+    "unit": "ms",
+    "clock": "Native steady clock sampled after engine.step; offline batch, all requests available at time zero.",
+    "ttft_ms": "Per-request elapsed time from the start of the timed batch until its first sampled token, including admission wait.",
+    "ttft_observations_per_trial": 256,
+    "inter_token_ms": "Intervals between consecutive sampled tokens within the same request, pooled over all requests in the trial.",
+    "inter_token_observations_per_trial": 133710
+  },
+  "settings": {
+    "flash_attention": true,
+    "moe_exact_tiles": true,
+    "memory_fraction": 0.94,
+    "max_context": 4096,
+    "max_batch_tokens": 2048,
+    "page_size_tokens": 16,
+    "flash_block_size_tokens": 64,
+    "slot_order": [
+      80,
+      105,
+      96,
+      106,
+      104,
+      112
+    ],
+    "timed_trials_per_setting": 1,
+    "warmup": "One short native warmup in each new process, before timing.",
+    "throughput": "Generated output tokens divided by native elapsed wall time for all 256 requests.",
+    "allocated_kv_pages": "Engine-reported total pool size, in 16-token pages.",
+    "scheduler_replay": "Reconstructed reservations and blocked admission from the actual GPU-reported slot and page counts. All per-step decode, prefill and segment counts were matched against the measured trace."
+  },
+  "results": [
+    {
+      "requested_slots": 80,
+      "allocated_slots": 80,
+      "peak_active_requests": 80,
+      "peak_decode_rows": 80,
+      "allocated_kv_pages": 14020,
+      "steps": 2364,
+      "seconds": 109.689815039,
+      "output_tokens_per_second": 1221.3166733152814,
+      "full_batch_pure_decode_steps": 1182,
+      "full_batch_pure_decode_p50_ms": 48.282337000003395,
+      "inter_token_ms": {
+        "p50": 48.1828580000041,
+        "p95": 129.84690800000465
+      },
+      "ttft_ms": {
+        "p50": 32502.237655,
+        "p95": 76802.11952874999
+      },
+      "peak_vram_mib": 76316.875,
+      "scheduler_replay": {
+        "peak_reserved_pages": 6636,
+        "peak_reserved_pct": 47.33238231098431,
+        "steps_waiting_for_kv_with_spare_slots": 0
+      },
+      "started_utc": "2026-12-03T14:31:22.621102+00:00",
+      "finished_utc": "2026-12-03T14:33:25.413629+00:00",
+      "raw_file": "results/r1-slots80.json",
+      "raw_sha256": "37b21511dabe85f73b3400a0792aa41730d42c3c2e6a23c9b054f90849efed15",
+      "throughput_change_vs_80_pct": 0.0
+    },
+    {
+      "requested_slots": 96,
+      "allocated_slots": 96,
+      "peak_active_requests": 96,
+      "peak_decode_rows": 96,
+      "allocated_kv_pages": 10852,
+      "steps": 2071,
+      "seconds": 101.701344975,
+      "output_tokens_per_second": 1317.2490494882957,
+      "full_batch_pure_decode_steps": 908,
+      "full_batch_pure_decode_p50_ms": 51.670347999998256,
+      "inter_token_ms": {
+        "p50": 51.50448099999849,
+        "p95": 143.31055900000322
+      },
+      "ttft_ms": {
+        "p50": 24739.630026,
+        "p95": 66680.76957250001
+      },
+      "peak_vram_mib": 76344.875,
+      "scheduler_replay": {
+        "peak_reserved_pages": 8040,
+        "peak_reserved_pct": 74.08772576483598,
+        "steps_waiting_for_kv_with_spare_slots": 0
+      },
+      "started_utc": "2026-12-03T14:35:16.397466+00:00",
+      "finished_utc": "2026-12-03T14:37:12.328873+00:00",
+      "raw_file": "results/r1-slots96.json",
+      "raw_sha256": "33fc199541bc15c16eead67f79b22532b5b18e78acfffd048b2cdb5760b3bfd8",
+      "throughput_change_vs_80_pct": 7.854832269881684
+    },
+    {
+      "requested_slots": 104,
+      "allocated_slots": 104,
+      "peak_active_requests": 104,
+      "peak_decode_rows": 104,
+      "allocated_kv_pages": 9268,
+      "steps": 1978,
+      "seconds": 99.354470505,
+      "output_tokens_per_second": 1348.3640878873002,
+      "full_batch_pure_decode_steps": 798,
+      "full_batch_pure_decode_p50_ms": 53.91919950000457,
+      "inter_token_ms": {
+        "p50": 53.60813899999073,
+        "p95": 144.6765670000012
+      },
+      "ttft_ms": {
+        "p50": 21865.69029,
+        "p95": 64729.431202499996
+      },
+      "peak_vram_mib": 76328.875,
+      "scheduler_replay": {
+        "peak_reserved_pages": 8632,
+        "peak_reserved_pct": 93.13767803193785,
+        "steps_waiting_for_kv_with_spare_slots": 0
+      },
+      "started_utc": "2026-12-03T14:39:05.004369+00:00",
+      "finished_utc": "2026-12-03T14:40:56.224365+00:00",
+      "raw_file": "results/r1-slots104.json",
+      "raw_sha256": "eda25c36c12405ccdbd781deda568f6bc3cca51332a0e3ab076567f967a05e53",
+      "throughput_change_vs_80_pct": 10.402495712037307
+    },
+    {
+      "requested_slots": 105,
+      "allocated_slots": 105,
+      "peak_active_requests": 105,
+      "peak_decode_rows": 105,
+      "allocated_kv_pages": 9072,
+      "steps": 1962,
+      "seconds": 98.815288764,
+      "output_tokens_per_second": 1355.7213835598886,
+      "full_batch_pure_decode_steps": 791,
+      "full_batch_pure_decode_p50_ms": 53.76177199998722,
+      "inter_token_ms": {
+        "p50": 53.530776999998864,
+        "p95": 144.3936820999773
+      },
+      "ttft_ms": {
+        "p50": 21878.634013,
+        "p95": 64119.79627399999
+      },
+      "peak_vram_mib": 76328.875,
+      "scheduler_replay": {
+        "peak_reserved_pages": 8676,
+        "peak_reserved_pct": 95.63492063492063,
+        "steps_waiting_for_kv_with_spare_slots": 0
+      },
+      "started_utc": "2026-12-03T14:33:25.419314+00:00",
+      "finished_utc": "2026-12-03T14:35:16.392796+00:00",
+      "raw_file": "results/r1-slots105.json",
+      "raw_sha256": "0121d04858b0714e27bbf06c9031289693c71ba513cb42018553b3f731106f37",
+      "throughput_change_vs_80_pct": 11.004902592524491
+    },
+    {
+      "requested_slots": 106,
+      "allocated_slots": 106,
+      "peak_active_requests": 106,
+      "peak_decode_rows": 106,
+      "allocated_kv_pages": 8868,
+      "steps": 1959,
+      "seconds": 98.297489323,
+      "output_tokens_per_second": 1362.8628861495667,
+      "full_batch_pure_decode_steps": 788,
+      "full_batch_pure_decode_p50_ms": 53.49610450000064,
+      "inter_token_ms": {
+        "p50": 53.250249000001304,
+        "p95": 147.1954459999978
+      },
+      "ttft_ms": {
+        "p50": 21831.220637500002,
+        "p95": 63869.594604
+      },
+      "peak_vram_mib": 76330.875,
+      "scheduler_replay": {
+        "peak_reserved_pages": 8768,
+        "peak_reserved_pct": 98.872350022553,
+        "steps_waiting_for_kv_with_spare_slots": 0
+      },
+      "started_utc": "2026-12-03T14:37:12.335766+00:00",
+      "finished_utc": "2026-12-03T14:39:04.999896+00:00",
+      "raw_file": "results/r1-slots106.json",
+      "raw_sha256": "b0204b4d97c49a11d6a46a1edc936d864e91e48c7e6c12dea035beb2c1e034d6",
+      "throughput_change_vs_80_pct": 11.589640584374905
+    },
+    {
+      "requested_slots": 112,
+      "allocated_slots": 112,
+      "peak_active_requests": 111,
+      "peak_decode_rows": 111,
+      "allocated_kv_pages": 7680,
+      "steps": 2030,
+      "seconds": 100.361906915,
+      "output_tokens_per_second": 1334.8291609630382,
+      "full_batch_pure_decode_steps": 0,
+      "full_batch_pure_decode_p50_ms": null,
+      "inter_token_ms": {
+        "p50": 51.80823799999956,
+        "p95": 146.60206299999956
+      },
+      "ttft_ms": {
+        "p50": 23420.158803500002,
+        "p95": 65836.278559
+      },
+      "peak_vram_mib": 76312.875,
+      "scheduler_replay": {
+        "peak_reserved_pages": 7680,
+        "peak_reserved_pct": 100.0,
+        "steps_waiting_for_kv_with_spare_slots": 1013
+      },
+      "started_utc": "2026-12-03T14:40:56.233436+00:00",
+      "finished_utc": "2026-12-03T14:42:48.599562+00:00",
+      "raw_file": "results/r1-slots112.json",
+      "raw_sha256": "fd7735f4728c6dab351990777e5c835afa1d0bbfeab07778e71de21a0a36fe3d",
+      "throughput_change_vs_80_pct": 9.29427151269666
+    }
+  ],
+  "rental": {
+    "instance_id": 63898375,
+    "lease_started_utc": "2026-12-03T14:17:02.503674+00:00",
+    "deletion_verified_utc": "2026-12-03T14:43:49.065036+00:00",
+    "billing_checked_utc": "2026-12-03T14:44:40.812558+00:00",
+    "posted_usd": 0.882,
+    "charges": [
+      {
+        "amount": "0.565",
+        "type": "charge",
+        "timestamp": 1796256000,
+        "description": "Instance 63898375 GPU  charge:    hours * $/hr",
+        "quantity": "0.393",
+        "rate": "1.4373"
+      },
+      {
+        "amount": "0.025",
+        "type": "charge",
+        "timestamp": 1796256000,
+        "description": "Instance 63898375 storage charge: hours * $/hr",
+        "quantity": "0.417",
+        "rate": "0.0602"
+      },
+      {
+        "amount": "0.290",
+        "type": "charge",
+        "timestamp": 1796256000,
+        "description": "Instance 63898375 download charge",
+        "quantity": "72.400",
+        "rate": "0.004"
+      },
+      {
+        "amount": "0.002",
+        "type": "charge",
+        "timestamp": 1796256000,
+        "description": "Instance 63898375 upload charge",
+        "quantity": "0.302",
+        "rate": "0.005"
+      }
+    ]
+  },
+  "raw_archive": "a100-flash-attention-slot-throughput-raw.tar.gz",
+  "raw_archive_sha256": "9d3d7b8ec80a5fe15aa55803f6c9197bbb809dd123d9851f0e70e857e8d7623d"
+}

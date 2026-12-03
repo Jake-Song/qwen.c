@@ -21,6 +21,11 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--binary", default="./qwen35")
+    parser.add_argument("--max-seqs", type=int,
+                        help="active request slot limit (default: 106 with --flash-attention, "
+                             "80 otherwise or with --profile-moe)")
+    parser.add_argument("--repeat", type=int,
+                        help="number of timed trials (default: 3, or 1 when profiling)")
     parser.add_argument("--moe-exact-tiles", action="store_true",
                         help="launch only routed expert tiles, reading the count from the GPU for multi-row steps")
     parser.add_argument("--flash-attention", action="store_true",
@@ -30,6 +35,8 @@ def main():
     parser.add_argument("--profile-phases", action="store_true",
                         help="run one diagnostic trial with CUDA event timing of each layer's mixer and MoE")
     args = parser.parse_args()
+    if args.max_seqs is None:
+        args.max_seqs = 106 if args.flash_attention and not args.profile_moe else 80
     rows = workload()
     expected = {r["id"]: r["max_new_tokens"] for r in rows}
     counts = (sum(len(r["input_ids"]) for r in rows), sum(expected.values()))
@@ -42,9 +49,11 @@ def main():
         requests.write_text("".join(json.dumps(r) + "\n" for r in rows))
         if args.profile_moe and args.profile_phases:
             parser.error("--profile-moe and --profile-phases are separate diagnostic runs")
-        repeats = 1 if args.profile_moe or args.profile_phases else 3
+        repeats = args.repeat
+        if repeats is None:
+            repeats = 1 if args.profile_moe or args.profile_phases else 3
         cmd = [args.binary, "--model", args.model, "--input", str(requests), "--metrics", str(metrics),
-               "--max-seqs", "80", "--max-batch-tokens", "2048", "--max-context", "4096",
+               "--max-seqs", str(args.max_seqs), "--max-batch-tokens", "2048", "--max-context", "4096",
                "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", str(repeats)]
         if args.moe_exact_tiles:
             cmd.append("--moe-exact-tiles")

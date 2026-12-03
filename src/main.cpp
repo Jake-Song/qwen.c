@@ -92,7 +92,9 @@ static Options options(int argc, char** argv) {
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                    "       [--serve [--max-waiting N]]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
-                   "       [--moe-exact-tiles] [--flash-attention] [--profile-moe] [--profile-phases]\n";
+                   "       [--moe-exact-tiles] [--flash-attention] [--profile-moe] [--profile-phases]\n"
+                   "       --max-seqs defaults to 106 with --flash-attention, otherwise 80.\n"
+                   "       --profile-moe defaults to 80 slots for its 80-row decode samples.\n";
             std::exit(0);
         } else
             throw std::runtime_error("unknown option " + flag);
@@ -113,6 +115,9 @@ static Options options(int argc, char** argv) {
     if (o.serve && (o.inspect || !o.input.empty() || !o.metrics.empty() || !o.dump.empty() ||
                     o.warmup || o.repeat != 1))
         throw std::runtime_error("--serve reads stdin and does not support offline diagnostics");
+
+    if (o.seqs == 0)
+        o.seqs = o.flash_attention && !o.profile_moe ? 106 : 80;
 
     return o;
 }
@@ -156,7 +161,7 @@ static json percentiles(std::vector<double>& x) {
     };
     return {{"p50", q(.5)}, {"p95", q(.95)}};
 }
-// Pure decode with every slot full, other pure decode, decode plus prompt chunks, prompt chunks only.
+// Pure 80-row decode, other pure decode, decode plus prompt chunks, prompt chunks only.
 constexpr std::array<const char*, 4> step_kinds = {"decode80", "decode", "mixed", "prefill"};
 static int step_kind(const Batch& b) {
     if (b.is_decode80())

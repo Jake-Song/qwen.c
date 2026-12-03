@@ -51,7 +51,7 @@ Linux와 Python 3.11 이상이 필요합니다. ([Google Colab에서 서빙 노�
 ```sh
 python -m pip install -r requirements-serve.txt
 python -m serving --model model --served-model-name qwen35 --port 8000 -- \
-  --max-seqs 80 --max-batch-tokens 2048 --max-waiting 128
+  --flash-attention --max-batch-tokens 2048 --max-waiting 128
 ```
 
 요청 예시(기본 주소 `127.0.0.1:8000`):
@@ -116,6 +116,8 @@ print(data["choices"][0]["message"]["content"])
 
 NVIDIA A100 PCIe 80 GB 한 장에서 256개 요청(입력 142,827토큰, 출력 133,966토큰)을 처리했을 때 출력 처리량 중앙값은 **815.88토큰/초**입니다. ([측정 조건과 결과](worklog.md) · [결과 JSON](benchmarks/a100-bf16.json) · [성능 분석](https://github.com/Jake-Song/qwen.c/blob/cb34387/benchmarks/a100-bf16-performance.md))
 
+FlashAttention 2와 `--moe-exact-tiles`를 켜고 같은 256개 요청을 슬롯 설정별로 1회씩 측정했습니다. 출력 처리량은 80슬롯에서 1,221.3토큰/초, 106슬롯에서 1,362.9토큰/초(+11.6%), 112슬롯에서 1,334.8토큰/초였습니다. [슬롯별 측정 결과](benchmarks/a100-flash-attention-slot-throughput.json)
+
 ### 배치 벤치마크
 
 워밍업 후 256개 요청을 세 번 측정합니다.
@@ -127,6 +129,8 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 옵션:
 - `--moe-exact-tiles`: 층별 실제 타일 수만 실행하는 경로 측정
 - `--flash-attention`: 전체 어텐션을 FlashAttention 2로 실행하는 경로 측정
+- `--max-seqs N`은 CLI, 서버, 벤치마크에서 동시에 사용할 요청 슬롯의 상한입니다. 기본값은 FlashAttention 2에서 106, 기존 어텐션 경로에서 80입니다. `--profile-moe`는 80요청 디코드를 측정하므로 기본값이 80입니다.
+- `--repeat N`으로 워밍업 후 측정 횟수를 지정합니다. 기본값은 처리량 측정 3회, 프로파일링 1회입니다.
 - `--profile-moe`: 80요청 순수 디코드 표본에서 MoE 단계별 CUDA 이벤트 시간 측정
 - `--profile-phases`: 스텝 유형별·층 종류별 GPU 시간 측정
 

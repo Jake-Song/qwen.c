@@ -47,6 +47,30 @@ def build_worker(directory):
     ]
 
 
+def check_slot_defaults(binary, directory):
+    metrics = directory / "slots.json"
+    requests = "".join(
+        json.dumps({"id": i, "input_ids": [6], "max_new_tokens": 2}) + "\n" for i in range(110)
+    )
+    for flags, expected in [
+        ([], 80),
+        (["--flash-attention"], 106),
+        (["--flash-attention", "--profile-moe"], 80),
+        (["--max-seqs", "96", "--flash-attention"], 96),
+    ]:
+        subprocess.run(
+            [binary, "--model", "fixture", "--metrics", str(metrics), *flags],
+            input=requests,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            check=True,
+        )
+        report = json.loads(metrics.read_text())
+        assert report["slots"] == expected, (flags, report["slots"])
+        if "--profile-moe" in flags:
+            assert report["trials"][0]["moe_profile"]
+
+
 async def check_native(command):
     proc = await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
@@ -315,6 +339,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         command = build_worker(Path(tmp))
+        check_slot_defaults(command[0], Path(tmp))
         asyncio.run(check_native(command))
         check_parity(command[0], "fixture")
         print("Native online scheduler checks passed")
