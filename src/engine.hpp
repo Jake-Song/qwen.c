@@ -30,8 +30,8 @@ struct Batch {
 struct MoeLayerProfile {
     std::vector<int> counts;
     float router_ms, shared_ms;
-    // Packing, gate/up GEMM, SwiGLU, down GEMM.
-    std::array<float, 4> tile16_ms;
+    // Tile offsets and packing, gate/up GEMM with SwiGLU, down GEMM.
+    std::array<float, 3> stage_ms;
 };
 // GPU time of one step from CUDA events, grouped by layer kind.
 // Mixer phases include the input RMSNorm and residual; MoE phases include the post-attention RMSNorm.
@@ -39,9 +39,14 @@ struct StepPhases {
     float embed_ms = 0, attention_ms = 0, delta_ms = 0, moe_full_ms = 0, moe_delta_ms = 0,
           head_ms = 0;
     // Host time spent issuing the same span. The GPU cannot wait on launches after the host has
-    // finished issuing, so this bounds launch-induced idle time unless the host blocks mid-step
-    // (as --moe-exact-tiles does once per layer).
+    // finished issuing, so this bounds launch-induced idle time. Profiled steps always run
+    // directly, without CUDA graphs.
     float enqueue_ms = 0;
+};
+// Steps and drafts by how they ran: captured into a new CUDA graph, replayed from one, or issued
+// directly; and the graphs held.
+struct GraphStats {
+    size_t captures = 0, replays = 0, direct = 0, cached = 0;
 };
 
 class Engine {
@@ -52,9 +57,11 @@ public:
     // Request slots and KV pages. A request's pages come in aligned runs of `page_group` pages,
     // which FlashAttention reads as one block of its paged cache (1 with the native kernels).
     int slots, pages, page_group;
+    // With FlashAttention, steps without prompt rows and single-row drafts replay CUDA graphs;
+    // `cuda_graphs` is how many are kept (0 issues every launch directly).
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
-           bool exact_tiles = false, bool flash_attention = false, bool recurrent_delta = false,
-           int mtp_depth = 0);
+           bool flash_attention = false, bool recurrent_delta = false, int mtp_depth = 0,
+           int cuda_graphs = 0);
     ~Engine();
     void map_pages(int slot, const std::vector<int>& pages);
     std::vector<int> step(const Batch&, std::vector<float>* logits,
@@ -64,4 +71,5 @@ public:
     std::vector<int> draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
                            const std::vector<Sample>& samples, bool target_hidden);
     size_t used_memory() const;
+    GraphStats graph_stats() const;
 };

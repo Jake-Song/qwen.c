@@ -15,7 +15,7 @@ struct Engine::Impl {
     std::vector<int> positions, mapped_pages;
 };
 
-Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, bool,
+Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, int,
                int)
     : impl(std::make_unique<Impl>()), slots(max_seqs),
       pages(slots * ((context + page_size - 1) / page_size)), page_group(1) {
@@ -33,6 +33,10 @@ void Engine::map_pages(int slot, const std::vector<int>& allocated) {
 
 size_t Engine::used_memory() const {
     return 0;
+}
+
+GraphStats Engine::graph_stats() const {
+    return {};
 }
 
 std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,

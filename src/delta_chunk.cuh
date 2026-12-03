@@ -210,9 +210,10 @@ __global__ void apply(const float* qk, const __nv_bfloat16* values, float* state
 
 inline void forward(const Plan& plan, const Run* runs, const int* starts, Factors* factors,
                     const float* qk, const __nv_bfloat16* values, const float2* gates, float* state,
-                    __nv_bfloat16* out, int kh, int vh, int dk, int dv) {
-    prepare<<<dim3(plan.starts.size(), vh), 256>>>(qk, gates, starts, factors, kh, vh, dk);
-    apply<<<dim3(dv / 16, vh, plan.runs.size()), 128, 16 * dk * sizeof(float)>>>(
+                    __nv_bfloat16* out, int kh, int vh, int dk, int dv, cudaStream_t stream) {
+    prepare<<<dim3(plan.starts.size(), vh), 256, 0, stream>>>(qk, gates, starts, factors, kh, vh,
+                                                              dk);
+    apply<<<dim3(dv / 16, vh, plan.runs.size()), 128, 16 * dk * sizeof(float), stream>>>(
         qk, values, state, out, runs, starts, factors, kh, vh, dk, dv);
 }
 } // namespace delta_chunk

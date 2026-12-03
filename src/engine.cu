@@ -1,6 +1,7 @@
 #include "flash_attention.hpp"
 #include "kernels.cuh"
 #include "delta_chunk.cuh"
+#include "moe_gemm.cuh"
 #include "mtp.cuh"
 #include <cublas_v2.h>
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -55,9 +58,18 @@ struct Device {
     }
 };
 
+// cuBLAS on the engine's stream with a workspace of its own, so that captured graphs never
+// allocate and replay the algorithms the same calls choose outside a capture.
 struct Blas {
+    static constexpr size_t workspace_bytes = 4 << 20; // cuBLAS's default pool below SM90
     cublasHandle_t handle = nullptr;
-    Blas() { CUDA(cublasCreate(&handle)); }
+    Device<char> workspace;
+    explicit Blas(cudaStream_t stream) {
+        CUDA(cublasCreate(&handle));
+        workspace.allocate(workspace_bytes);
+        CUDA(cublasSetStream(handle, stream)); // resets the workspace, so it goes first
+        CUDA(cublasSetWorkspace(handle, workspace.p, workspace_bytes));
+    }
     ~Blas() {
         if (handle)
             cublasDestroy(handle);
@@ -67,13 +79,6 @@ struct Blas {
         CUDA(cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, out, rows, in, &one, w, CUDA_R_16BF, in,
                           x, CUDA_R_16BF, in, &zero, y, CUDA_R_16BF, out, CUBLAS_COMPUTE_32F,
                           CUBLAS_GEMM_DEFAULT));
-    }
-    void tiles(void** ptrs, int count, int tile_rows, int in, int out) {
-        const float one = 1, zero = 0;
-        CUDA(cublasGemmBatchedEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, out, tile_rows, in, &one, ptrs,
-                                 CUDA_R_16BF, in, ptrs + count, CUDA_R_16BF, in, &zero,
-                                 ptrs + 2 * count, CUDA_R_16BF, out, count, CUBLAS_COMPUTE_32F,
-                                 CUBLAS_GEMM_DEFAULT));
     }
 };
 
@@ -171,14 +176,107 @@ public:
     ~Event() { cudaEventDestroy(handle); }
     Event(const Event&) = delete;
     Event& operator=(const Event&) = delete;
-    void record() { CUDA(cudaEventRecord(handle)); }
+    void record(cudaStream_t stream) { CUDA(cudaEventRecord(handle, stream)); }
     float until(const Event& end) const {
         float ms;
         CUDA(cudaEventElapsedTime(&ms, handle, end.handle));
         return ms;
     }
 };
-using ExpertEvents = std::array<Event, 5>;
+using ExpertEvents = std::array<Event, 4>;
+
+struct Stream {
+    cudaStream_t handle = nullptr;
+    // Blocking, so the synchronous uploads and readbacks on the legacy stream stay ordered with it.
+    Stream() { CUDA(cudaStreamCreate(&handle)); }
+    ~Stream() {
+        if (handle)
+            cudaStreamDestroy(handle);
+    }
+    Stream(const Stream&) = delete;
+    Stream& operator=(const Stream&) = delete;
+};
+
+// Instantiated CUDA graphs by launch key. A key's first step runs directly and its second is
+// captured, so shapes that occur once never pay for a capture; the least recently used graph
+// goes when the cache is full.
+class GraphCache {
+    struct Entry {
+        cudaGraphExec_t exec;
+        uint64_t used;
+    };
+    std::map<std::vector<long long>, Entry> ready;
+    std::set<std::vector<long long>> seen;
+    uint64_t clock = 0;
+    size_t limit;
+
+public:
+    size_t captures = 0, replays = 0, direct = 0;
+    explicit GraphCache(size_t limit) : limit(limit) {}
+    ~GraphCache() {
+        for (auto& entry : ready)
+            cudaGraphExecDestroy(entry.second.exec);
+    }
+    GraphCache(const GraphCache&) = delete;
+    GraphCache& operator=(const GraphCache&) = delete;
+    size_t size() const { return ready.size(); }
+
+    template <class Issue>
+    void run(cudaStream_t stream, const std::vector<long long>& key, Issue&& issue) {
+        if (!limit) {
+            ++direct;
+            issue();
+            return;
+        }
+
+        auto it = ready.find(key);
+
+        if (it == ready.end()) {
+            if (seen.size() > 16 * limit)
+                seen.clear();
+
+            if (seen.insert(key).second) {
+                ++direct;
+                issue();
+                return;
+            }
+
+            cudaGraph_t graph = nullptr;
+            CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+
+            try {
+                issue();
+            } catch (...) {
+                if (cudaStreamEndCapture(stream, &graph) == cudaSuccess && graph)
+                    cudaGraphDestroy(graph);
+
+                throw;
+            }
+
+            CUDA(cudaStreamEndCapture(stream, &graph));
+            cudaGraphExec_t exec = nullptr;
+            const cudaError_t made = cudaGraphInstantiate(&exec, graph, 0);
+            cudaGraphDestroy(graph);
+            CUDA(made);
+
+            if (ready.size() >= limit) {
+                auto oldest = std::min_element(ready.begin(), ready.end(), [](auto& a, auto& b) {
+                    return a.second.used < b.second.used;
+                });
+                cudaGraphExecDestroy(oldest->second.exec);
+                ready.erase(oldest);
+            }
+
+            it = ready.emplace(key, Entry{exec, 0}).first;
+            ++captures;
+        } else {
+            ++replays;
+        }
+
+        it->second.used = ++clock;
+        CUDA(cudaGraphLaunch(it->second.exec, stream));
+    }
+};
 
 using AttentionKernel = void (*)(const B*, const B*, const Row*, const QueryTile*, const int*,
                                  const B*, B*, float*, float2*, int, int, int, int);
@@ -210,7 +308,10 @@ AttentionKernels attention_kernel(int head_dim) {
 
 struct Engine::Impl {
     Config c;
-    Blas blas;
+    Stream engine_stream;
+    cudaStream_t stream = engine_stream.handle;
+    Blas blas{stream};
+    GraphCache graphs;
     int max_rows, max_seqs, page_stride, page_count, ff_pitch;
     Device<B> embedding, head;
     Device<float> final_norm;
@@ -233,11 +334,7 @@ struct Engine::Impl {
     Device<delta_chunk::Run> delta_runs;
     Device<int> delta_starts;
     Device<Segment> delta_recurrent;
-    Device<void*> pointers;
     Device<Winner> winners;
-    // Multi-row exact-tile batches read the routed tile count before the expert GEMMs.
-    bool exact_tiles;
-    int* host_tiles = nullptr;
     // Full attention runs one block per (query tile, KV head, split). A query tile is a decode
     // row or up to 8 consecutive rows of a prefill chunk; the `single_tiles` single-row tiles come
     // first. Key stages are split into `attention_splits` ranges of `attention_span` stages when
@@ -266,11 +363,10 @@ struct Engine::Impl {
     std::unique_ptr<Event[]> phase_events;
 
     Impl(const Checkpoint& model, int seqs, int max_tokens, int limit, double memory_fraction,
-         bool exact_tiles, bool flash_attention, bool recurrent_delta, int mtp_depth)
-        : c(model.c), max_rows(max_tokens), max_seqs(std::min(seqs, max_tokens)),
-          page_stride(ceildiv(limit, page_size)),
-          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), exact_tiles(exact_tiles),
-          flash(flash_attention) {
+         bool flash_attention, bool recurrent_delta, int mtp_depth, int graph_limit)
+        : c(model.c), graphs(flash_attention ? graph_limit : 0), max_rows(max_tokens),
+          max_seqs(std::min(seqs, max_tokens)), page_stride(ceildiv(limit, page_size)),
+          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), flash(flash_attention) {
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
 
@@ -285,6 +381,11 @@ struct Engine::Impl {
         if (size_t(max_rows) * std::max({largest_proj, c.hidden, c.shared}) > INT_MAX ||
             packed_rows * std::max(c.hidden, 2 * c.intermediate) > INT_MAX)
             throw std::runtime_error("batch exceeds kernel index range");
+
+        if (!moe_gemm::Experts::supports(c.hidden, c.intermediate))
+            throw std::runtime_error("routed experts need hidden and intermediate sizes divisible by 64");
+
+        moe_gemm::Experts::configure();
 
         const int group = c.heads / c.kv_heads;
         sms = gpu.multiProcessorCount;
@@ -432,7 +533,6 @@ struct Engine::Impl {
             delta_recurrent.allocate(max_seqs);
         }
         activated.allocate(packed_rows * c.intermediate);
-        pointers.allocate(6 * max_tiles);
         logits.allocate(size_t(max_outputs) * c.vocab);
         winners.allocate(size_t(max_outputs) * ceildiv(c.vocab, sample_tile));
         if (flash) {
@@ -449,7 +549,6 @@ struct Engine::Impl {
 
         sampled.allocate(max_outputs);
         page_table.allocate(size_t(max_seqs) * page_stride);
-        CUDA(cudaMallocHost(&host_tiles, sizeof(int)));
         size_t free, total;
         CUDA(cudaMemGetInfo(&free, &total));
         size_t reserve = size_t((1.0 - memory_fraction) * total);
@@ -490,23 +589,20 @@ struct Engine::Impl {
 
         std::cerr << "Loaded " << model.tensors.size() << " tensors on " << gpu.name << ", "
                   << max_seqs << " request slots, " << page_count << " KV pages"
-                  << (exact_tiles ? ", exact MoE tiles" : "") << (flash ? ", FlashAttention 2" : "")
+                  << (flash ? ", FlashAttention 2" : "")
                   << (delta_runs.p ? ", 64-token DeltaNet prefill" : "")
-                  << (mtp_depth ? ", MTP drafts " + std::to_string(mtp_depth) : "") << "\n";
-    }
-    ~Impl() {
-        if (host_tiles)
-            cudaFreeHost(host_tiles);
+                  << (mtp_depth ? ", MTP drafts " + std::to_string(mtp_depth) : "")
+                  << (flash && graph_limit ? ", CUDA graphs" : "") << "\n";
     }
 
     template <bool verify = false>
     void delta(Layer& l, int n, int ns) {
         int pitch = c.channels() + c.vwidth() + 2 * c.value_heads;
         blas.linear(normed.p, l.input_proj.p, proj.p, n, c.hidden, pitch);
-        convolution<verify><<<dim3(ceildiv(c.channels(), 128), ns), 128>>>(
+        convolution<verify><<<dim3(ceildiv(c.channels(), 128), ns), 128, 0, stream>>>(
             proj.p, l.conv.p, l.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
             l.conv_journal.p);
-        delta_inputs<<<dim3(n, c.key_heads), 256>>>(work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p,
+        delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p,
                                                     gates.p, c.key_heads, c.value_heads, c.dk,
                                                     c.vwidth(), c.channels(), pitch);
         const Segment* recurrent = segments.p;
@@ -514,23 +610,23 @@ struct Engine::Impl {
             auto* factors = reinterpret_cast<delta_chunk::Factors*>(gateup.p);
             delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, factors, delta_qk.p,
                                  work.p, gates.p, l.state.p, context.p, c.key_heads, c.value_heads,
-                                 c.dk, c.dv);
+                                 c.dk, c.dv, stream);
             recurrent = delta_recurrent.p;
             ns = delta_plan.recurrent.size();
         }
         if (ns) {
             dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
             if (c.dk <= 128)
-                delta_scan<4, verify><<<grid, 128>>>(
+                delta_scan<4, verify><<<grid, 128, 0, stream>>>(
                     delta_qk.p, work.p, gates.p, l.state.p, context.p, recurrent, c.key_heads,
                     c.value_heads, c.dk, c.dv, c.channels(), l.state_journal.p);
             else
-                delta_scan<8, verify><<<grid, 128>>>(
+                delta_scan<8, verify><<<grid, 128, 0, stream>>>(
                     delta_qk.p, work.p, gates.p, l.state.p, context.p, recurrent, c.key_heads,
                     c.value_heads, c.dk, c.dv, c.channels(), l.state_journal.p);
         }
 
-        gated_norm<<<dim3(n, c.value_heads), 256>>>(context.p, proj.p, l.gated_norm_weight.p,
+        gated_norm<<<dim3(n, c.value_heads), 256, 0, stream>>>(context.p, proj.p, l.gated_norm_weight.p,
                                                     c.value_heads, c.dv, pitch, c.channels(),
                                                     c.eps);
         blas.linear(context.p, l.output_proj.p, branch.p, n, c.vwidth(), c.hidden);
@@ -585,9 +681,15 @@ struct Engine::Impl {
     // FlashAttention's sequences are the runs of consecutive positions of one slot. Leading single
     // rows go to `flash_single`, the other runs to `flash_runs`. Each call's table holds the query
     // offsets of its runs (flash_runs only), the key lengths, then a row of block indices per
-    // sequence, as long as the longest sequence of the step needs.
+    // sequence, as many as a request can hold.
+    //
+    // The kernel takes each sequence's key count from the table; of `max_keys` it uses only the
+    // key blocks per split, ceil(blocks / splits). Calls state the fewest keys that give the same
+    // blocks per split (or the context limit without splits) so that the launch parameters, and
+    // the CUDA graphs keyed on them, change with the split layout rather than with every token.
     void plan_flash(const std::vector<Row>& batch) {
         const int n = int(batch.size()), tokens = page_group * page_size;
+        const int width = page_stride / page_group, capacity = page_stride * page_size;
         std::vector<std::pair<int, int>> runs;
 
         for (int i = 0; i < n;) {
@@ -604,11 +706,6 @@ struct Engine::Impl {
 
         while (singles < runs.size() && runs[singles].second == 1)
             ++singles;
-
-        int width = 1;
-
-        for (auto [first, count] : runs)
-            width = std::max(width, ceildiv(batch[first + count - 1].pos + 1, tokens));
 
         FlashCall* calls[] = {&flash_single, &flash_runs};
         size_t starts[2];
@@ -691,11 +788,20 @@ struct Engine::Impl {
             flash_single.splits =
                 int(std::max<size_t>(1, std::min<size_t>(splits, flash_split_rows / pairs)));
         }
+
+        for (FlashCall* call : calls) {
+            if (call->splits > 1) {
+                const int per_split = ceildiv(ceildiv(call->max_keys, tokens), call->splits);
+                call->max_keys = per_split * call->splits * tokens;
+            } else if (call->sequences) {
+                call->max_keys = capacity;
+            }
+        }
     }
     void full_attention(Layer& l, int n) {
         const int group = c.heads / c.kv_heads;
         blas.linear(normed.p, l.input_proj.p, proj.p, n, c.hidden, 2 * (c.qwidth() + c.kvwidth()));
-        prepare_attention<<<dim3(n, c.heads + c.kv_heads), 256>>>(
+        prepare_attention<<<dim3(n, c.heads + c.kv_heads), 256, 0, stream>>>(
             proj.p, rows.p, page_table.p, l.q_norm.p, l.k_norm.p, work.p, l.kv.p, c.heads,
             c.kv_heads, c.head_dim, c.rotary_dim, c.theta, c.eps, page_stride);
 
@@ -703,10 +809,10 @@ struct Engine::Impl {
             for (FlashCall* call : {&flash_single, &flash_runs})
                 if (call->sequences) {
                     call->cache = l.kv.p;
-                    flash_attention(*call);
+                    flash_attention(*call, stream);
                 }
 
-            gate_attention<<<dim3(n, c.heads), c.head_dim>>>(context.p, proj.p, c.heads,
+            gate_attention<<<dim3(n, c.heads), c.head_dim, 0, stream>>>(context.p, proj.p, c.heads,
                                                              c.kv_heads);
             blas.linear(context.p, l.output_proj.p, branch.p, n, c.qwidth(), c.hidden);
             return;
@@ -715,21 +821,19 @@ struct Engine::Impl {
         const int multi_tiles = int(query_tiles.size()) - single_tiles;
 
         if (single_tiles)
-            attend.single<<<dim3(attention_splits, c.kv_heads, single_tiles),
-                            32 * attention_warps, attend.single_smem>>>(
+            attend.single<<<dim3(attention_splits, c.kv_heads, single_tiles), 32 * attention_warps, attend.single_smem, stream>>>(
                 work.p, proj.p, rows.p, attention_tiles.p, page_table.p, l.kv.p, context.p,
                 attention_partial.p, attention_stats.p, c.kv_heads, group, page_stride,
                 attention_span);
 
         if (multi_tiles)
-            attend.multi<<<dim3(attention_splits, c.kv_heads, multi_tiles), 32 * attention_warps,
-                           attend.multi_smem>>>(
+            attend.multi<<<dim3(attention_splits, c.kv_heads, multi_tiles), 32 * attention_warps, attend.multi_smem, stream>>>(
                 work.p, proj.p, rows.p, attention_tiles.p + single_tiles, page_table.p, l.kv.p,
                 context.p, attention_partial.p, attention_stats.p, c.kv_heads, group,
                 page_stride, attention_span);
 
         if (attention_splits > 1)
-            merge_attention<<<dim3(n, c.heads), c.head_dim>>>(
+            merge_attention<<<dim3(n, c.heads), c.head_dim, 0, stream>>>(
                 attention_partial.p, attention_stats.p, proj.p, rows.p, context.p, c.kv_heads,
                 group, attention_splits, attention_span);
 
@@ -742,91 +846,83 @@ struct Engine::Impl {
         constexpr int max_grid_y = 65535;
         for (int first = 0; first < count; first += max_grid_y) {
             const int n = std::min(count - first, max_grid_y);
-            sample_tiles<<<dim3(tiles, n), 256>>>(logits.p + size_t(first) * c.vocab,
+            sample_tiles<<<dim3(tiles, n), 256, 0, stream>>>(logits.p + size_t(first) * c.vocab,
                                                   samples.p + first,
                                                   winners.p + size_t(first) * tiles, c.vocab);
         }
-        sample_final<<<count, 256>>>(winners.p, sampled.p, tiles);
+        sample_final<<<count, 256, 0, stream>>>(winners.p, sampled.p, tiles);
     }
     void route_experts(Layer& l, int n) {
         blas.linear(normed.p, l.router_shared.p, proj.p, n, c.hidden, ff_pitch);
-        CUDA(cudaMemsetAsync(counts.p, 0, c.experts * sizeof(int)));
-        route<<<n, 256>>>(proj.p, ff_pitch, c.experts, c.top, counts.p, expert.p, order.p,
+        CUDA(cudaMemsetAsync(counts.p, 0, c.experts * sizeof(int), stream));
+        route<<<n, 256, 0, stream>>>(proj.p, ff_pitch, c.experts, c.top, counts.p, expert.p, order.p,
                           route_weights.p);
     }
-    template <bool timed = false>
+    // The grid covers the tile bound of `n` rows; the GEMMs read the routed tile count that
+    // tile_offsets leaves in offsets[experts], so nothing here waits on the host.
     void routed_experts(Layer& l, int n, ExpertEvents* events = nullptr) {
         const int bound = tile_bound(n, c.top, c.experts);
-        int tiles = bound;
-        if constexpr (timed)
-            (*events)[0].record();
-        tile_offsets<<<1, 1>>>(counts.p, offsets.p, c.experts);
-
-        // One row selects distinct experts, so its tile bound is already exact.
-        if (exact_tiles && n > 1) {
-            CUDA(
-                cudaMemcpy(host_tiles, offsets.p + c.experts, sizeof(int), cudaMemcpyDeviceToHost));
-            tiles = *host_tiles;
-
-            if (tiles < 1 || tiles > bound)
-                throw std::logic_error("routed tile count outside its bound");
-        }
-
-        permute<<<n * c.top, 128>>>(normed.p, packed.p, expert.p, order.p, offsets.p, c.top,
-                                    c.hidden);
-        expert_pointers<<<ceildiv(tiles, 128), 128>>>(
-            pointers.p, tiles, offsets.p, c.experts, packed.p, gateup.p, activated.p, l.expert_up.p,
-            l.expert_down.p, c.hidden, c.intermediate);
-        if constexpr (timed)
-            (*events)[1].record();
-        blas.tiles(pointers.p, tiles, moe_tile_rows, c.hidden, 2 * c.intermediate);
-        if constexpr (timed)
-            (*events)[2].record();
-        swiglu<<<ceildiv(tiles * moe_tile_rows * c.intermediate, 256), 256>>>(
-            gateup.p, activated.p, tiles * moe_tile_rows, c.intermediate, 2 * c.intermediate, 0);
-        if constexpr (timed)
-            (*events)[3].record();
-        blas.tiles(pointers.p + 3 * tiles, tiles, moe_tile_rows, c.intermediate, c.hidden);
-        if constexpr (timed)
-            (*events)[4].record();
+        auto mark = [&](int i) {
+            if (events)
+                (*events)[i].record(stream);
+        };
+        mark(0);
+        tile_offsets<<<1, 1, 0, stream>>>(counts.p, offsets.p, c.experts);
+        permute<<<n * c.top, 128, 0, stream>>>(normed.p, packed.p, expert.p, order.p, offsets.p,
+                                               c.top, c.hidden);
+        mark(1);
+        moe_gemm::Experts::up(packed.p, l.expert_up.p, activated.p, offsets.p, c.experts, bound,
+                              c.hidden, c.intermediate, stream);
+        mark(2);
+        moe_gemm::Experts::down(activated.p, l.expert_down.p, packed.p, offsets.p, c.experts, bound,
+                                c.hidden, c.intermediate, stream);
+        mark(3);
     }
     void finish_moe(Layer& l, int n) {
-        swiglu<<<ceildiv(n * c.shared, 256), 256>>>(proj.p, shared_act.p, n, c.shared, ff_pitch,
+        swiglu<<<ceildiv(n * c.shared, 256), 256, 0, stream>>>(proj.p, shared_act.p, n, c.shared, ff_pitch,
                                                     c.experts);
         blas.linear(shared_act.p, l.shared_down.p, branch.p, n, c.shared, c.hidden);
-        combine<<<ceildiv(n * c.hidden, 256), 256>>>(
+        combine<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(
             x.p, packed.p, order.p, route_weights.p, branch.p, proj.p, ff_pitch,
             c.experts + 2 * c.shared, c.top, c.hidden, n * c.hidden);
     }
     void profile_moe(Layer& l, int n, MoeLayerProfile& result) {
         ExpertEvents expert_events;
         Event router_start, shared_end;
-        router_start.record();
+        router_start.record(stream);
         route_experts(l, n);
-        routed_experts<true>(l, n, &expert_events);
+        routed_experts(l, n, &expert_events);
         finish_moe(l, n);
-        shared_end.record();
+        shared_end.record(stream);
         result.counts.resize(c.experts);
         CUDA(cudaMemcpy(result.counts.data(), counts.p, c.experts * sizeof(int),
                         cudaMemcpyDeviceToHost));
         result.router_ms = router_start.until(expert_events.front());
         result.shared_ms = expert_events.back().until(shared_end);
 
-        for (size_t i = 0; i < result.tile16_ms.size(); ++i)
-            result.tile16_ms[i] = expert_events[i].until(expert_events[i + 1]);
+        for (size_t i = 0; i < result.stage_ms.size(); ++i)
+            result.stage_ms[i] = expert_events[i].until(expert_events[i + 1]);
     }
+    void forward(int n, int ns, int outputs, bool verify, Event* marks,
+                 std::vector<MoeLayerProfile>* profile);
+    void forward_draft(int n, int count, bool from_target);
+    std::vector<long long> graph_key(std::initializer_list<long long> head) const;
 };
 
 Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, double fraction,
-               bool exact_tiles, bool flash_attention, bool recurrent_delta, int mtp_depth)
-    : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, exact_tiles,
-                                  flash_attention, recurrent_delta, mtp_depth)),
+               bool flash_attention, bool recurrent_delta, int mtp_depth, int cuda_graphs)
+    : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, flash_attention,
+                                  recurrent_delta, mtp_depth, cuda_graphs)),
       slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group) {}
 Engine::~Engine() = default;
 size_t Engine::used_memory() const {
     size_t free, total;
     CUDA(cudaMemGetInfo(&free, &total));
     return total - free;
+}
+GraphStats Engine::graph_stats() const {
+    const auto& g = impl->graphs;
+    return {g.captures, g.replays, g.direct, g.size()};
 }
 void Engine::map_pages(int slot, const std::vector<int>& pages) {
     auto& e = *impl;
@@ -848,6 +944,91 @@ void Engine::map_pages(int slot, const std::vector<int>& pages) {
     CUDA(cudaMemcpy(e.page_table.p + size_t(slot) * e.page_stride, pages.data(),
                     pages.size() * sizeof(int), cudaMemcpyHostToDevice));
 }
+
+// The launches of one step after its uploads and plans. Without events or a MoE profile it reads
+// nothing from the host but the arguments and the plans, which graph_key covers.
+void Engine::Impl::forward(int n, int ns, int outputs, bool verify, Event* marks,
+                           std::vector<MoeLayerProfile>* profile) {
+    const size_t layer_count = layers.size();
+    embed<<<n, 256, 0, stream>>>(rows.p, embedding.p, x.p, c.hidden);
+
+    if (marks)
+        marks[1].record(stream);
+
+    for (size_t i = 0; i < layer_count; ++i) {
+        auto& l = layers[i];
+        norm<<<n, 256, 0, stream>>>(x.p, l.input_norm.p, normed.p, c.hidden, c.eps);
+
+        if (c.full[i])
+            full_attention(l, n);
+        else if (verify)
+            delta<true>(l, n, ns);
+        else
+            delta(l, n, ns);
+
+        residual<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(x.p, branch.p, n * c.hidden);
+
+        if (marks)
+            marks[2 + 2 * i].record(stream);
+
+        norm<<<n, 256, 0, stream>>>(x.p, l.post_norm.p, normed.p, c.hidden, c.eps);
+
+        if (profile)
+            profile_moe(l, n, (*profile)[i]);
+        else {
+            route_experts(l, n);
+            routed_experts(l, n);
+            finish_moe(l, n);
+        }
+
+        if (marks)
+            marks[3 + 2 * i].record(stream);
+    }
+
+    // Preserve the post-final-norm target hidden for every prompt and verification row.
+    if (target_hidden.p)
+        norm<<<n, 256, 0, stream>>>(x.p, final_norm.p, target_hidden.p, c.hidden, c.eps);
+
+    if (outputs) {
+        norm<<<outputs, 256, 0, stream>>>(x.p, final_norm.p, normed.p, c.hidden, c.eps, samples.p);
+        sample_hidden(outputs);
+    }
+}
+
+void Engine::Impl::forward_draft(int n, int count, bool from_target) {
+    auto& l = mtp_layer;
+    mtp::inputs<<<dim3(n, 2), 256, 0, stream>>>(rows.p, mtp_source.p, embedding.p,
+                                                 from_target ? target_hidden.p : mtp_hidden.p,
+                                                 mtp_enorm.p, mtp_hnorm.p, mtp_input.p, c.hidden,
+                                                 c.eps);
+    blas.linear(mtp_input.p, mtp_fc.p, x.p, n, 2 * c.hidden, c.hidden);
+    norm<<<n, 256, 0, stream>>>(x.p, l.input_norm.p, normed.p, c.hidden, c.eps);
+    full_attention(l, n);
+    residual<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(x.p, branch.p, n * c.hidden);
+    norm<<<n, 256, 0, stream>>>(x.p, l.post_norm.p, normed.p, c.hidden, c.eps);
+    route_experts(l, n);
+    routed_experts(l, n);
+    finish_moe(l, n);
+    norm<<<n, 256, 0, stream>>>(x.p, mtp_norm.p, mtp_hidden.p, c.hidden, c.eps);
+
+    if (count) {
+        mtp::gather<<<count, 256, 0, stream>>>(mtp_hidden.p, samples.p, normed.p, c.hidden);
+        sample_hidden(count);
+    }
+}
+
+// Every host value the launches of a planned FlashAttention step depend on besides the arguments
+// of forward or forward_draft: device buffers are fixed and the rest is uploaded per step.
+std::vector<long long> Engine::Impl::graph_key(std::initializer_list<long long> head) const {
+    std::vector<long long> key(head);
+
+    for (const FlashCall* call : {&flash_single, &flash_runs})
+        key.insert(key.end(), {call->sequences, call->rows, call->max_queries, call->max_keys,
+                               call->splits});
+
+    return key;
+}
+
 std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
                               std::vector<MoeLayerProfile>* profile, StepPhases* phases) {
     auto& e = *impl;
@@ -877,67 +1058,41 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
         e.plan_attention(b.rows);
 
     const size_t layer_count = e.layers.size();
-    Event* marks = nullptr;
-    std::chrono::steady_clock::time_point issue_start, issue_end;
+    const bool verify = b.draft_rows > 0;
 
     if (phases) {
         if (!e.phase_events)
             e.phase_events = std::make_unique<Event[]>(3 + 2 * layer_count);
 
-        marks = e.phase_events.get();
-        marks[0].record();
-        issue_start = std::chrono::steady_clock::now();
-    }
+        Event* marks = e.phase_events.get();
+        marks[0].record(e.stream);
+        const auto issue_start = std::chrono::steady_clock::now();
+        e.forward(n, ns, outputs, verify, marks, profile);
+        marks[2 + 2 * layer_count].record(e.stream);
+        const auto issue_end = std::chrono::steady_clock::now();
+        CUDA(cudaStreamSynchronize(e.stream));
+        *phases = {};
+        phases->embed_ms = marks[0].until(marks[1]);
 
-    embed<<<n, 256>>>(e.rows.p, e.embedding.p, e.x.p, c.hidden);
-
-    if (marks)
-        marks[1].record();
-
-    for (size_t i = 0; i < layer_count; ++i) {
-        auto& l = e.layers[i];
-        norm<<<n, 256>>>(e.x.p, l.input_norm.p, e.normed.p, c.hidden, c.eps);
-
-        if (c.full[i])
-            e.full_attention(l, n);
-        else if (b.draft_rows)
-            e.delta<true>(l, n, ns);
-        else
-            e.delta(l, n, ns);
-
-        residual<<<ceildiv(n * c.hidden, 256), 256>>>(e.x.p, e.branch.p, n * c.hidden);
-
-        if (marks)
-            marks[2 + 2 * i].record();
-
-        norm<<<n, 256>>>(e.x.p, l.post_norm.p, e.normed.p, c.hidden, c.eps);
-
-        if (profile)
-            e.profile_moe(l, n, (*profile)[i]);
-        else {
-            e.route_experts(l, n);
-            e.routed_experts(l, n);
-            e.finish_moe(l, n);
+        for (size_t i = 0; i < layer_count; ++i) {
+            float mixer = marks[1 + 2 * i].until(marks[2 + 2 * i]),
+                  moe = marks[2 + 2 * i].until(marks[3 + 2 * i]);
+            (c.full[i] ? phases->attention_ms : phases->delta_ms) += mixer;
+            (c.full[i] ? phases->moe_full_ms : phases->moe_delta_ms) += moe;
         }
 
-        if (marks)
-            marks[3 + 2 * i].record();
+        phases->head_ms = marks[1 + 2 * layer_count].until(marks[2 + 2 * layer_count]);
+        phases->enqueue_ms =
+            std::chrono::duration<float, std::milli>(issue_end - issue_start).count();
+    } else if (profile || b.decode_rows != n || !e.delta_plan.runs.empty()) {
+        // Prompt rows make nearly every step's shape new; they run directly.
+        e.forward(n, ns, outputs, verify, nullptr, profile);
+    } else {
+        e.graphs.run(e.stream, e.graph_key({0, n, ns, outputs, verify}),
+                     [&] { e.forward(n, ns, outputs, verify, nullptr, nullptr); });
     }
 
-    // Preserve the post-final-norm target hidden for every prompt and verification row.
-    if (e.target_hidden.p)
-        norm<<<n, 256>>>(e.x.p, e.final_norm.p, e.target_hidden.p, c.hidden, c.eps);
     std::vector<int> result(outputs);
-
-    if (outputs) {
-        norm<<<outputs, 256>>>(e.x.p, e.final_norm.p, e.normed.p, c.hidden, c.eps, e.samples.p);
-        e.sample_hidden(outputs);
-    }
-
-    if (marks) {
-        marks[2 + 2 * layer_count].record();
-        issue_end = std::chrono::steady_clock::now();
-    }
 
     if (outputs) {
         CUDA(cudaMemcpy(result.data(), e.sampled.p, outputs * sizeof(int), cudaMemcpyDeviceToHost));
@@ -952,27 +1107,10 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
                 (*dump)[i] = __bfloat162float(host[i]);
         }
     } else {
-        CUDA(cudaDeviceSynchronize());
+        CUDA(cudaStreamSynchronize(e.stream));
     }
 
     CUDA(cudaGetLastError());
-
-    if (marks) {
-        *phases = {};
-        phases->embed_ms = marks[0].until(marks[1]);
-
-        for (size_t i = 0; i < layer_count; ++i) {
-            float mixer = marks[1 + 2 * i].until(marks[2 + 2 * i]),
-                  moe = marks[2 + 2 * i].until(marks[3 + 2 * i]);
-            (c.full[i] ? phases->attention_ms : phases->delta_ms) += mixer;
-            (c.full[i] ? phases->moe_full_ms : phases->moe_delta_ms) += moe;
-        }
-
-        phases->head_ms = marks[1 + 2 * layer_count].until(marks[2 + 2 * layer_count]);
-        phases->enqueue_ms =
-            std::chrono::duration<float, std::milli>(issue_end - issue_start).count();
-    }
-
     return result;
 }
 
@@ -985,12 +1123,13 @@ void Engine::commit_drafts(const std::vector<DraftCommit>& accepted) {
     for (auto& l : e.layers) {
         if (!l.state.p)
             continue;
-        mtp::
-            commit_state<<<dim3(ceildiv(c.value_heads * c.dv * c.dk, 256), accepted.size()), 256>>>(
-                l.state.p, l.state_journal.p, e.commits.p, c.key_heads, c.value_heads, c.dk, c.dv);
+        mtp::commit_state<<<dim3(ceildiv(c.value_heads * c.dv * c.dk, 256), accepted.size()), 256,
+                            0, e.stream>>>(l.state.p, l.state_journal.p, e.commits.p, c.key_heads,
+                                           c.value_heads, c.dk, c.dv);
         if (c.conv > 1)
-            mtp::commit_history<<<dim3(ceildiv(c.channels(), 256), accepted.size()), 256>>>(
-                l.history.p, l.conv_journal.p, e.commits.p, c.channels(), c.conv - 1);
+            mtp::commit_history<<<dim3(ceildiv(c.channels(), 256), accepted.size()), 256, 0,
+                                  e.stream>>>(l.history.p, l.conv_journal.p, e.commits.p,
+                                              c.channels(), c.conv - 1);
     }
     CUDA(cudaGetLastError());
 }
@@ -998,7 +1137,6 @@ void Engine::commit_drafts(const std::vector<DraftCommit>& accepted) {
 std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
                                const std::vector<Sample>& selections, bool from_target) {
     auto& e = *impl;
-    const auto& c = e.c;
     int n = rows.size(), count = selections.size();
     if (!n)
         return {};
@@ -1009,25 +1147,18 @@ std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<i
         e.plan_flash(rows);
     else
         e.plan_attention(rows);
-    auto& l = e.mtp_layer;
-    mtp::inputs<<<dim3(n, 2), 256>>>(e.rows.p, e.mtp_source.p, e.embedding.p,
-                                     from_target ? e.target_hidden.p : e.mtp_hidden.p,
-                                     e.mtp_enorm.p, e.mtp_hnorm.p, e.mtp_input.p, c.hidden, c.eps);
-    e.blas.linear(e.mtp_input.p, e.mtp_fc.p, e.x.p, n, 2 * c.hidden, c.hidden);
-    norm<<<n, 256>>>(e.x.p, l.input_norm.p, e.normed.p, c.hidden, c.eps);
-    e.full_attention(l, n);
-    residual<<<ceildiv(n * c.hidden, 256), 256>>>(e.x.p, e.branch.p, n * c.hidden);
-    norm<<<n, 256>>>(e.x.p, l.post_norm.p, e.normed.p, c.hidden, c.eps);
-    e.route_experts(l, n);
-    e.routed_experts(l, n);
-    e.finish_moe(l, n);
-    norm<<<n, 256>>>(e.x.p, e.mtp_norm.p, e.mtp_hidden.p, c.hidden, c.eps);
+
+    // Only single-row drafts repeat their shapes; the first draft of a round carries every
+    // accepted row and prompt chunk.
+    if (e.flash_runs.sequences)
+        e.forward_draft(n, count, from_target);
+    else
+        e.graphs.run(e.stream, e.graph_key({1, n, count, from_target}),
+                     [&] { e.forward_draft(n, count, from_target); });
+
     std::vector<int> ids(count);
-    if (count) {
-        mtp::gather<<<count, 256>>>(e.mtp_hidden.p, e.samples.p, e.normed.p, c.hidden);
-        e.sample_hidden(count);
+    if (count)
         CUDA(cudaMemcpy(ids.data(), e.sampled.p, count * sizeof(int), cudaMemcpyDeviceToHost));
-    }
     CUDA(cudaGetLastError());
     return ids;
 }

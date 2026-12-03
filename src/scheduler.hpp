@@ -8,7 +8,7 @@ using json = nlohmann::json;
 
 struct Options {
     fs::path model, input, metrics, dump;
-    int max_waiting = 128, mtp_depth = 0;
+    int max_waiting = 128, mtp_depth = 0, cuda_graphs = 256;
     int seqs = 0; // An omitted slot limit is resolved after the attention and profiling flags.
     int rows = 2048, context = 4096, repeat = 1;
     double fraction = .94;

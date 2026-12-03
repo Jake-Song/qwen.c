@@ -27,7 +27,9 @@ def main():
     parser.add_argument("--repeat", type=int,
                         help="number of timed trials (default: 3, or 1 when profiling)")
     parser.add_argument("--moe-exact-tiles", action="store_true",
-                        help="launch only routed expert tiles, reading the count from the GPU for multi-row steps")
+                        help="accepted for older commands; routed expert GEMMs always run only the routed tiles")
+    parser.add_argument("--cuda-graphs", type=int,
+                        help="CUDA graphs kept for FlashAttention steps (binary default 256, 0 disables)")
     parser.add_argument("--flash-attention", action="store_true",
                         help="run full attention with FlashAttention 2")
     parser.add_argument("--mtp-k", type=int, choices=range(4), default=0,
@@ -63,6 +65,8 @@ def main():
                "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", str(repeats)]
         if args.mtp_k:
             cmd += ["--mtp-k", str(args.mtp_k)]
+        if args.cuda_graphs is not None:
+            cmd += ["--cuda-graphs", str(args.cuda_graphs)]
         if args.memory_fraction != 0.94:
             cmd += ["--memory-fraction", str(args.memory_fraction)]
         if args.moe_exact_tiles:
@@ -91,6 +95,10 @@ def main():
                                   output_range=[100, 1024], revision="59d61f3ce65a6d9863b86d2e96597125219dc754")
         args.output.write_text(json.dumps(report, indent=2) + "\n")
         print(f"{report['median_output_tokens_per_second']:.2f} output tokens/s")
+        graphs = trials[-1].get("cuda_graphs")
+        if graphs:
+            print(f"  CUDA graphs: {graphs['captures']} captured, {graphs['replays']} replayed, "
+                  f"{graphs['direct']} direct, {graphs['cached']} held")
         last = trials[-1]["step_kinds"]
         for kind, k in last.items():
             if not k["steps"]:
