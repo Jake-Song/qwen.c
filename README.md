@@ -111,7 +111,7 @@ print(data["choices"][0]["message"]["content"])
 
 ## 벤치마크
 
-NVIDIA A100 PCIe 80 GB 한 장에서 256개 요청(입력 142,827토큰, 출력 133,966토큰)을 처리했을 때 출력 처리량 중앙값은 **815.88토큰/초**입니다. ([측정 조건과 결과](worklog.md) · [결과 JSON](benchmarks/a100-bf16.json) · [성능 분석](benchmarks/a100-bf16-performance.md))
+NVIDIA A100 PCIe 80 GB 한 장에서 256개 요청(입력 142,827토큰, 출력 133,966토큰)을 처리했을 때 출력 처리량 중앙값은 **815.88토큰/초**입니다. ([측정 조건과 결과](worklog.md) · [결과 JSON](benchmarks/a100-bf16.json) · [성능 분석](https://github.com/Jake-Song/qwen.c/blob/cb34387/benchmarks/a100-bf16-performance.md))
 
 ### 배치 벤치마크
 
