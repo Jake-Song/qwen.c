@@ -15,7 +15,7 @@ struct Engine::Impl {
     std::vector<int> positions, mapped_pages;
 };
 
-Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, int, bool)
+Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool)
     : impl(std::make_unique<Impl>()), slots(max_seqs),
       pages(slots * ((context + page_size - 1) / page_size)) {
     impl->max_rows = max_rows;
@@ -35,7 +35,7 @@ size_t Engine::used_memory() const {
 }
 
 std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
-                              std::vector<MoeLayerProfile>*, bool, StepPhases*) {
+                              std::vector<MoeLayerProfile>*, StepPhases*) {
     if (batch.rows.empty() || int(batch.rows.size()) > impl->max_rows)
         throw std::runtime_error("scheduler exceeded the step budget");
 

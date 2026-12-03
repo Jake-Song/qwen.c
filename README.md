@@ -122,9 +122,8 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 ```
 
 옵션:
-- `--moe-decode-tile 8|16`: 80요청 순수 디코드 스텝의 MoE 타일 행 수 비교
 - `--moe-exact-tiles`: 층별 실제 타일 수만 실행하는 경로 측정
-- `--profile-moe`: MoE 단계별 CUDA 이벤트 시간 측정
+- `--profile-moe`: 80요청 순수 디코드 표본에서 MoE 단계별 CUDA 이벤트 시간 측정
 - `--profile-phases`: 스텝 유형별·층 종류별 GPU 시간 측정
 
 ### 서빙 벤치마크

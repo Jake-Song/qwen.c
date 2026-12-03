@@ -9,7 +9,7 @@ using json = nlohmann::json;
 struct Options {
     fs::path model, input, metrics, dump;
     int max_waiting = 128;
-    int seqs = 80, rows = 2048, context = 4096, repeat = 1, decode_tile = default_decode_tile;
+    int seqs = 80, rows = 2048, context = 4096, repeat = 1;
     double fraction = .94;
     float temperature = 0;
     uint64_t seed = 0;

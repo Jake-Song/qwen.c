@@ -61,8 +61,8 @@ def check_decode80_dispatch(binary, model, root):
     data = "".join(json.dumps(row) + "\n" for row in requests)
     outputs = []
 
-    for tile, extra in ((16, []), (8, []), (16, ["--moe-exact-tiles"])):
-        metrics = root / f"decode80-{tile}{'-exact' if extra else ''}.json"
+    for extra in ([], ["--moe-exact-tiles"]):
+        metrics = root / ("decode80-exact.json" if extra else "decode80.json")
         cmd = [
             binary,
             "--model",
@@ -74,8 +74,6 @@ def check_decode80_dispatch(binary, model, root):
             "--max-context",
             "8",
             "--ignore-eos",
-            "--moe-decode-tile",
-            str(tile),
             "--metrics",
             str(metrics),
             *extra,

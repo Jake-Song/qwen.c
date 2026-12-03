@@ -55,7 +55,7 @@
 
 ## 80요청 디코드 타일 실험
 
-256개 요청을 함께 제출하고 `--max-seqs 80`으로 최대 80개를 활성화했습니다. 이 A100에는 실제로 80개 슬롯이 할당됐습니다. 각 요청이 토큰을 하나씩 생성하는 순수 디코드 배치가 정확히 80행일 때만 전문가 타일 크기를 바꿨습니다. 모든 프리필·혼합 스텝과 다른 크기의 디코드 스텝은 16행 타일을 사용했습니다. [벤치마크 옵션](../tools/benchmark.py) · [배치 판정](../src/engine.hpp)
+256개 요청을 함께 제출하고 `--max-seqs 80`으로 최대 80개를 활성화했습니다. 이 A100에는 실제로 80개 슬롯이 할당됐습니다. 당시 실험에서는 순수 디코드 배치가 정확히 80행일 때만 전문가 타일 크기를 바꿨습니다. 현재 구현은 모든 스텝에서 16행을 사용합니다. [실험 기록](a100-moe-tiles.json) · [현재 타일 크기](../src/kernels.cuh)
 
 한 층에서 각 토큰이 전문가 8명을 고르므로 유효한 토큰·전문가 배정은 640행입니다. cuBLAS로 요청하는 행은 16행 설정에서 295타일 × 16 = 4,720행, 8행 설정에서 335타일 × 8 = 2,680행입니다. 유효 행 비율 13.6%와 23.9%는 각각 640을 이 행 수로 나눈 값입니다. [타일 수와 행렬곱](../src/engine.cu)
 
@@ -99,19 +99,9 @@
 
 실제로 실행한 블록 수는 8행에서 13.6% 늘었습니다. 실제 활성 워프 비율(achieved occupancy)과 HBM 읽기·쓰기 바이트는 A100 호스트의 카운터 권한 제한으로 미측정입니다. Nsight Compute 2025.1.1이 반환한 오류는 `ERR_NVGPUCTRPERM`이었습니다. [NVIDIA 카운터 권한 안내](https://developer.nvidia.com/ERR_NVGPUCTRPERM)
 
-### 로짓 검증과 재현
+### 로짓 검증
 
-고정된 토큰 이력에서 16행과 8행의 **80개 프리필 위치와 160개 디코드 위치**를 직접 대조했습니다. 248,320개 어휘 전체에서 최대 로짓 차이와 KL은 모두 0이었습니다. 80요청 배치에 포함한 HF 참조 디코드 위치 8개는 두 설정 모두 top-1이 8/8 일치했고 최대 `KL(HF ‖ CUDA)`은 0.015604였습니다. 기존 HF 검증 45개 위치도 45/45 일치했고 최대 KL은 0.016307이었습니다. 작은 모델에서는 한 스텝이 정확히 80행일 때 프리필, 79개 디코드와 1개 프리필의 혼합, 80개 순수 디코드가 올바르게 구분되는지도 검사했습니다. [80요청 로짓 검증](../tests/compare_decode_tiles.py) · [혼합 배치 검사](../tests/validate.py) · [검증 결과](a100-moe-tiles.json)
-
-저장소 루트에서 같은 모델과 HF 참조 디렉터리로 다음 명령을 실행할 수 있습니다. 마지막 명령은 저장된 이번 로그를 로컬에서 엽니다.
-
-```sh
-python3 tools/benchmark.py --model model --moe-decode-tile 16 --output /tmp/bench-16.json
-python3 tools/benchmark.py --model model --moe-decode-tile 8 --output /tmp/bench-8.json
-python3 tools/benchmark.py --model model --moe-decode-tile 16 --profile-moe --output /tmp/moe-profile.json
-python3 tests/compare_decode_tiles.py --model model --reference /tmp/qwen-reference --output /tmp/decode80-validation.json
-less benchmarks/a100-moe-tiles.log
-```
+고정된 토큰 이력에서 16행과 8행의 **80개 프리필 위치와 160개 디코드 위치**를 직접 대조했습니다. 248,320개 어휘 전체에서 최대 로짓 차이와 KL은 모두 0이었습니다. 80요청 배치에 포함한 HF 참조 디코드 위치 8개는 두 설정 모두 top-1이 8/8 일치했고 최대 `KL(HF ‖ CUDA)`은 0.015604였습니다. 기존 HF 검증 45개 위치도 45/45 일치했고 최대 KL은 0.016307이었습니다. 작은 모델에서는 한 스텝이 정확히 80행일 때 프리필, 79개 디코드와 1개 프리필의 혼합, 80개 순수 디코드가 올바르게 구분되는지도 검사했습니다. [검증 결과](a100-moe-tiles.json) · [실행 로그](a100-moe-tiles.log)
 
 ## 스텝 유형별 시간과 실제 타일 수 실행
 
@@ -127,9 +117,9 @@ less benchmarks/a100-moe-tiles.log
 | 출력 처리량 중앙값 | **853.80토큰/초** | **940.80토큰/초** (+10.2%) |
 | 80요청 순수 디코드 p50 | 68.70 ms | 61.05 ms |
 
-고정 토큰 이력에서 두 경로의 80개 프리필 위치와 160개 80요청 디코드 위치를 대조했습니다. 전체 어휘 로짓의 최대 차이는 0이었습니다. 각 타일의 행렬곱은 다른 타일과 독립이라 배치 수가 줄어도 결과가 바뀌지 않습니다. HF 기준 45개 위치는 45/45 일치(최대 KL 0.016307), tiny 모델은 42/42 일치였습니다. 80행 혼합 배치 검사에서도 세 설정(16행, 8행, 16행 실제 타일)의 출력이 같았습니다. [80요청 로짓 비교](../tests/compare_decode_tiles.py) · [혼합 배치 검사](../tests/validate.py)
+고정 토큰 이력에서 두 경로의 80개 프리필 위치와 160개 80요청 디코드 위치를 대조했습니다. 전체 어휘 로짓의 최대 차이는 0이었습니다. 각 타일의 행렬곱은 다른 타일과 독립이라 배치 수가 줄어도 결과가 바뀌지 않습니다. HF 기준 45개 위치는 45/45 일치(최대 KL 0.016307), tiny 모델은 42/42 일치였습니다. 80행 혼합 배치에서도 두 경로의 출력이 같았습니다. [80요청 로짓 비교](../tests/compare_exact_tiles.py) · [혼합 배치 검사](../tests/validate.py)
 
-같은 라우팅 재실행(`--profile-moe`, 1·64·513번째 80요청 디코드)에서 40개 층을 합한 전문가 연산은 아래와 같습니다. 왼쪽 열은 이전 인스턴스에서 측정한 기본 경로 값이므로 호스트 차이가 섞여 있습니다.
+당시 측정은 1·64·513번째 80요청 순수 디코드의 라우팅을 재실행하고 40개 층의 전문가 연산을 합산했습니다. 왼쪽 열은 이전 인스턴스에서 측정한 기본 경로 값이므로 호스트 차이가 섞여 있습니다. 현재 `--profile-moe`는 같은 스텝 번호에서 실제 실행을 계측합니다.
 
 | 전문가 연산 · 16행 | 이전 인스턴스 · 상한 타일 수 | 이번 인스턴스 · 실제 타일 수 |
 |---|---:|---:|
@@ -181,9 +171,9 @@ less benchmarks/a100-moe-tiles.log
 ### 재현
 
 ```sh
-python3 tools/benchmark.py --model model --moe-decode-tile 16 --output /tmp/bench-16.json
-python3 tools/benchmark.py --model model --moe-decode-tile 16 --moe-exact-tiles --output /tmp/bench-16-exact.json
-python3 tools/benchmark.py --model model --moe-decode-tile 16 --profile-phases --output /tmp/phases-16.json
-python3 tools/benchmark.py --model model --moe-decode-tile 16 --moe-exact-tiles --profile-moe --output /tmp/moe-16-exact.json
-python3 tests/compare_decode_tiles.py --model model --reference /tmp/qwen-reference --output /tmp/decode80-validation.json
+python3 tools/benchmark.py --model model --output /tmp/bench-16.json
+python3 tools/benchmark.py --model model --moe-exact-tiles --output /tmp/bench-16-exact.json
+python3 tools/benchmark.py --model model --profile-phases --output /tmp/phases-16.json
+python3 tools/benchmark.py --model model --moe-exact-tiles --profile-moe --output /tmp/moe-16-exact.json
+python3 tests/compare_exact_tiles.py --model model --reference /tmp/qwen-reference --output /tmp/decode80-validation.json
 ```

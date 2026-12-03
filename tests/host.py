@@ -27,8 +27,6 @@ def main():
         return proc.stdout
 
     assert json.loads(run(args.model, "--inspect"))["text_tensors"] == 72
-    run(args.model, "--moe-decode-tile", "8", "--inspect")
-    run(args.model, "--moe-decode-tile", "12", error="decode tile must be 8 or 16")
     run(args.model, "--profile-moe", error="requires --metrics FILE and one diagnostic trial")
     run(args.model, "--moe-exact-tiles", "--inspect")
     run(args.model, "--profile-phases", error="requires --metrics FILE and excludes --profile-moe")

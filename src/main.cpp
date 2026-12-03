@@ -61,12 +61,7 @@ static Options options(int argc, char** argv) {
             o.context = positive(value(), 1048576);
         else if (flag == "--repeat")
             o.repeat = positive(value(), 1000);
-        else if (flag == "--moe-decode-tile") {
-            o.decode_tile = positive(value(), 16);
-
-            if (o.decode_tile != 8 && o.decode_tile != 16)
-                throw std::runtime_error("decode tile must be 8 or 16");
-        } else if (flag == "--profile-moe")
+        else if (flag == "--profile-moe")
             o.profile_moe = true;
         else if (flag == "--moe-exact-tiles")
             o.exact_tiles = true;
@@ -95,7 +90,7 @@ static Options options(int argc, char** argv) {
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                    "       [--serve [--max-waiting N]]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
-                   "       [--moe-decode-tile 8|16] [--moe-exact-tiles] [--profile-moe] [--profile-phases]\n";
+                   "       [--moe-exact-tiles] [--profile-moe] [--profile-phases]\n";
             std::exit(0);
         } else
             throw std::runtime_error("unknown option " + flag);
@@ -233,7 +228,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         const double step_start = elapsed();
         auto ids =
             engine.step(b, dump_logits ? &logits : nullptr, profile ? &layer_profile : nullptr,
-                        moe_samples.size() % 2 == 0, o.profile_phases ? &phases : nullptr);
+                        o.profile_phases ? &phases : nullptr);
         double now = elapsed();
         const double step_ms = (now - step_start) * 1000;
 
@@ -279,10 +274,8 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
 
             for (const auto& layer : layer_profile)
                 layers.push_back({{"expert_counts", layer.counts},
-                                  {"eight_first", layer.eight_first},
                                   {"router_ms", layer.router_ms},
                                   {"shared_combine_ms", layer.shared_ms},
-                                  {"tile8_ms", layer.tile8_ms},
                                   {"tile16_ms", layer.tile16_ms}});
 
             moe_samples.push_back({{"step", steps + 1},
@@ -410,8 +403,7 @@ int main(int argc, char** argv) {
 
         o.context = std::min(o.context, model.c.max_context);
         if (o.serve) {
-            Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.decode_tile,
-                          o.exact_tiles);
+            Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.exact_tiles);
             serve(engine, model.c, o);
             return 0;
         }
@@ -431,7 +423,7 @@ int main(int argc, char** argv) {
             return 0;
 
         int seqs = std::min<size_t>(o.seqs, requests.size());
-        Engine engine(model, seqs, o.rows, o.context, o.fraction, o.decode_tile, o.exact_tiles);
+        Engine engine(model, seqs, o.rows, o.context, o.fraction, o.exact_tiles);
 
         if (!o.dump.empty())
             fs::create_directories(o.dump);
@@ -463,7 +455,6 @@ int main(int argc, char** argv) {
                         {"max_batch_tokens", o.rows},
                         {"context", o.context},
                         {"requests", requests.size()},
-                        {"moe_decode80_tile_rows", o.decode_tile},
                         {"moe_exact_tiles", o.exact_tiles},
                         {"profile_moe", o.profile_moe},
                         {"profile_phases", o.profile_phases},

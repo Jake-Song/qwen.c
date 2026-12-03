@@ -1,4 +1,4 @@
-"""Compare full-vocabulary logits of MoE tile variants (16, 8, exact 16) on fixed 80-request histories."""
+"""Compare logits with bounded and exact MoE tile counts on fixed 80-request histories."""
 
 import argparse
 import json
@@ -67,13 +67,8 @@ def main():
         json.dumps(dict(id=i, input_ids=p, max_new_tokens=steps, teacher_ids=t)) + "\n"
         for i, (p, t) in enumerate(zip(prompts, forced))
     )
-    variants = {
-        "16": ["--moe-decode-tile", "16"],
-        "8": ["--moe-decode-tile", "8"],
-        "16-exact": ["--moe-decode-tile", "16", "--moe-exact-tiles"],
-    }
-    pairs = {("16", "8"): "tile16_to_tile8", ("16", "16-exact"): "tile16_to_exact16"}
-    pair = {name: {"prefill": [], "decode80": []} for name in pairs.values()}
+    variants = {"16": [], "16-exact": ["--moe-exact-tiles"]}
+    pair = {"prefill": [], "decode80": []}
     hf = {name: [] for name in variants}
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
@@ -115,10 +110,9 @@ def main():
                 for name in variants
             }
 
-            for (a, b), key in pairs.items():
-                comparison = summarize(logits[a], logits[b])
-                pair[key]["prefill"].append(comparison[0])
-                pair[key]["decode80"].extend(comparison[1:])
+            comparison = summarize(logits["16"], logits["16-exact"])
+            pair["prefill"].append(comparison[0])
+            pair["decode80"].extend(comparison[1:])
 
             if i < len(cases):
                 ref = np.fromfile(
@@ -128,12 +122,10 @@ def main():
                 for name in variants:
                     hf[name].extend(summarize(ref, logits[name])[1:])
     report = {
-        key: {phase: metrics(rows) for phase, rows in phases.items()}
-        for key, phases in pair.items()
+        "tile16_to_exact16": {phase: metrics(rows) for phase, rows in pair.items()},
+        "hf_to_decode80": {name: metrics(rows) for name, rows in hf.items()},
     }
-    report["hf_to_decode80"] = {name: metrics(rows) for name, rows in hf.items()}
-    groups = [group for key in pairs.values() for group in report[key].values()]
-    groups += report["hf_to_decode80"].values()
+    groups = [*report["tile16_to_exact16"].values(), *report["hf_to_decode80"].values()]
     report["passed"] = all(
         group["top1_matches"] == group["positions"] and group["max_kl"] <= 0.05 for group in groups
     )

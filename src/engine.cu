@@ -1,6 +1,5 @@
 #include "kernels.cuh"
 #include <cublas_v2.h>
-#include <nvtx3/nvToolsExt.h>
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -156,8 +155,8 @@ struct Layer {
     Device<B> router_shared, shared_down, expert_up, expert_down;
 };
 
-int tile_bound(int rows, int top, int experts, int tile_rows) {
-    return std::min(rows * top, ceildiv(rows * top, tile_rows) + experts - 1);
+int tile_bound(int rows, int top, int experts) {
+    return std::min(rows * top, ceildiv(rows * top, moe_tile_rows) + experts - 1);
 }
 
 class Event {
@@ -181,45 +180,40 @@ using ExpertEvents = std::array<Event, 5>;
 struct Engine::Impl {
     Config c;
     Blas blas;
-    int max_rows, max_seqs, page_stride, page_count, ff_pitch, decode_tile;
+    int max_rows, max_seqs, page_stride, page_count, ff_pitch;
     Device<B> embedding, head;
     Device<float> final_norm;
     std::vector<Layer> layers;
     Device<Row> rows;
     Device<Segment> segments;
     Device<Sample> samples;
-    Device<int> page_table, counts, offsets, expert, order, sampled, replay_order;
+    Device<int> page_table, counts, offsets, expert, order, sampled;
     Device<B> x, normed, proj, work, context, branch, packed, gateup, activated, shared_act,
         route_weights, logits;
     Device<float> delta_qk;
     Device<float2> gates;
     Device<void*> pointers;
     Device<Winner> winners;
-    // With exact tiles, the host reads the routed tile count before each expert GEMM.
+    // Multi-row exact-tile batches read the routed tile count before the expert GEMMs.
     bool exact_tiles;
     int* host_tiles = nullptr;
     // Start, after embedding, after each layer's mixer and MoE, after the head.
     std::unique_ptr<Event[]> phase_events;
 
     Impl(const Checkpoint& model, int seqs, int max_tokens, int limit, double memory_fraction,
-         int decode_tile, bool exact_tiles)
+         bool exact_tiles)
         : c(model.c), max_rows(max_tokens), max_seqs(std::min(seqs, max_tokens)),
           page_stride(ceildiv(limit, page_size)),
-          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), decode_tile(decode_tile),
+          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8),
           exact_tiles(exact_tiles) {
-        if (decode_tile != 8 && decode_tile != 16)
-            throw std::runtime_error("decode tile must be 8 or 16");
-
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
 
         if (gpu.major < 8)
             throw std::runtime_error("BF16 inference requires an Ampere or newer GPU (SM80+)");
 
-        const int tiles16 = tile_bound(max_rows, c.top, c.experts, 16);
-        const int tiles8 = max_seqs >= 80 ? tile_bound(80, c.top, c.experts, 8) : 0;
-        const int max_tiles = std::max(tiles16, tiles8);
-        const size_t packed_rows = std::max(size_t(tiles16) * 16, size_t(tiles8) * 8);
+        const int max_tiles = tile_bound(max_rows, c.top, c.experts);
+        const size_t packed_rows = size_t(max_tiles) * moe_tile_rows;
         int largest_proj = std::max({ff_pitch, c.channels() + c.vwidth() + 2 * c.value_heads,
                                      2 * (c.qwidth() + c.kvwidth())});
 
@@ -382,13 +376,13 @@ struct Engine::Impl {
         route<<<n, 256>>>(proj.p, ff_pitch, c.experts, c.top, counts.p, expert.p, order.p,
                           route_weights.p);
     }
-    template <int tile_rows, bool timed = false>
-    void routed_experts(Layer& l, int n, int* positions, ExpertEvents* events = nullptr) {
-        const int bound = tile_bound(n, c.top, c.experts, tile_rows);
+    template <bool timed = false>
+    void routed_experts(Layer& l, int n, ExpertEvents* events = nullptr) {
+        const int bound = tile_bound(n, c.top, c.experts);
         int tiles = bound;
         if constexpr (timed)
             (*events)[0].record();
-        tile_offsets<tile_rows><<<1, 1>>>(counts.p, offsets.p, c.experts);
+        tile_offsets<<<1, 1>>>(counts.p, offsets.p, c.experts);
 
         // One row selects distinct experts, so its tile bound is already exact.
         if (exact_tiles && n > 1) {
@@ -400,21 +394,21 @@ struct Engine::Impl {
                 throw std::logic_error("routed tile count outside its bound");
         }
 
-        permute<tile_rows><<<n * c.top, 128>>>(normed.p, packed.p, expert.p, positions, offsets.p,
-                                               c.top, c.hidden);
-        expert_pointers<tile_rows><<<ceildiv(tiles, 128), 128>>>(
+        permute<<<n * c.top, 128>>>(normed.p, packed.p, expert.p, order.p, offsets.p, c.top,
+                                    c.hidden);
+        expert_pointers<<<ceildiv(tiles, 128), 128>>>(
             pointers.p, tiles, offsets.p, c.experts, packed.p, gateup.p, activated.p, l.expert_up.p,
             l.expert_down.p, c.hidden, c.intermediate);
         if constexpr (timed)
             (*events)[1].record();
-        blas.tiles(pointers.p, tiles, tile_rows, c.hidden, 2 * c.intermediate);
+        blas.tiles(pointers.p, tiles, moe_tile_rows, c.hidden, 2 * c.intermediate);
         if constexpr (timed)
             (*events)[2].record();
-        swiglu<<<ceildiv(tiles * tile_rows * c.intermediate, 256), 256>>>(
-            gateup.p, activated.p, tiles * tile_rows, c.intermediate, 2 * c.intermediate, 0);
+        swiglu<<<ceildiv(tiles * moe_tile_rows * c.intermediate, 256), 256>>>(
+            gateup.p, activated.p, tiles * moe_tile_rows, c.intermediate, 2 * c.intermediate, 0);
         if constexpr (timed)
             (*events)[3].record();
-        blas.tiles(pointers.p + 3 * tiles, tiles, tile_rows, c.intermediate, c.hidden);
+        blas.tiles(pointers.p + 3 * tiles, tiles, moe_tile_rows, c.intermediate, c.hidden);
         if constexpr (timed)
             (*events)[4].record();
     }
@@ -426,62 +420,28 @@ struct Engine::Impl {
             x.p, packed.p, order.p, route_weights.p, branch.p, proj.p, ff_pitch,
             c.experts + 2 * c.shared, c.top, c.hidden, n * c.hidden);
     }
-    void selected_experts(Layer& l, int n, bool narrow) {
-        if (narrow)
-            routed_experts<8>(l, n, order.p);
-        else
-            routed_experts<16>(l, n, order.p);
-    }
-    template <int tile_rows>
-    void replay_experts(Layer& l, int n, ExpertEvents& events) {
-        // Permutation rewrites positions in place. Each replay gets the original route.
-        CUDA(cudaMemcpyAsync(replay_order.p, order.p, size_t(n) * c.top * sizeof(int),
-                             cudaMemcpyDeviceToDevice));
-        nvtxRangePushA(tile_rows == 8 ? "moe_tile_8" : "moe_tile_16");
-        routed_experts<tile_rows, true>(l, n, replay_order.p, &events);
-        nvtxRangePop();
-    }
-    void profile_moe(Layer& l, int n, bool narrow, bool eight_first, MoeLayerProfile& result) {
-        if (!replay_order.p)
-            replay_order.allocate(size_t(n) * c.top);
-
-        ExpertEvents tile8, tile16;
-        Event router_start, router_end, shared_start, shared_end;
+    void profile_moe(Layer& l, int n, MoeLayerProfile& result) {
+        ExpertEvents expert_events;
+        Event router_start, shared_end;
         router_start.record();
         route_experts(l, n);
-        router_end.record();
-
-        if (eight_first) {
-            replay_experts<8>(l, n, tile8);
-            replay_experts<16>(l, n, tile16);
-        } else {
-            replay_experts<16>(l, n, tile16);
-            replay_experts<8>(l, n, tile8);
-        }
-
-        // Recreate the configured result before updating the residual stream.
-        selected_experts(l, n, narrow);
-        shared_start.record();
+        routed_experts<true>(l, n, &expert_events);
         finish_moe(l, n);
         shared_end.record();
         result.counts.resize(c.experts);
         CUDA(cudaMemcpy(result.counts.data(), counts.p, c.experts * sizeof(int),
                         cudaMemcpyDeviceToHost));
-        result.eight_first = eight_first;
-        result.router_ms = router_start.until(router_end);
-        result.shared_ms = shared_start.until(shared_end);
+        result.router_ms = router_start.until(expert_events.front());
+        result.shared_ms = expert_events.back().until(shared_end);
 
-        for (size_t i = 0; i < result.tile8_ms.size(); ++i) {
-            result.tile8_ms[i] = tile8[i].until(tile8[i + 1]);
-            result.tile16_ms[i] = tile16[i].until(tile16[i + 1]);
-        }
+        for (size_t i = 0; i < result.tile16_ms.size(); ++i)
+            result.tile16_ms[i] = expert_events[i].until(expert_events[i + 1]);
     }
 };
 
 Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, double fraction,
-               int decode_tile, bool exact_tiles)
-    : impl(
-          std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, decode_tile, exact_tiles)),
+               bool exact_tiles)
+    : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, exact_tiles)),
       slots(impl->max_seqs), pages(impl->page_count) {}
 Engine::~Engine() = default;
 size_t Engine::used_memory() const {
@@ -494,16 +454,14 @@ void Engine::map_pages(int slot, const std::vector<int>& pages) {
                     pages.size() * sizeof(int), cudaMemcpyHostToDevice));
 }
 std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
-                              std::vector<MoeLayerProfile>* profile, bool eight_first,
-                              StepPhases* phases) {
+                              std::vector<MoeLayerProfile>* profile, StepPhases* phases) {
     auto& e = *impl;
     auto& c = e.c;
     int n = b.rows.size(), ns = b.segments.size(), outputs = b.samples.size();
-    const bool narrow = b.is_decode80() && e.decode_tile == 8;
 
     if (profile) {
         if (!b.is_decode80())
-            throw std::logic_error("MoE replay requires 80 pure decode rows");
+            throw std::logic_error("MoE profiling requires 80 pure decode rows");
 
         profile->resize(e.layers.size());
     }
@@ -546,10 +504,10 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
         norm<<<n, 256>>>(e.x.p, l.post_norm.p, e.normed.p, c.hidden, c.eps);
 
         if (profile)
-            e.profile_moe(l, n, narrow, eight_first != (i % 2 != 0), (*profile)[i]);
+            e.profile_moe(l, n, (*profile)[i]);
         else {
             e.route_experts(l, n);
-            e.selected_experts(l, n, narrow);
+            e.routed_experts(l, n);
             e.finish_moe(l, n);
         }
 
