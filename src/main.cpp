@@ -67,6 +67,8 @@ static Options options(int argc, char** argv) {
             o.exact_tiles = true;
         else if (flag == "--flash-attention")
             o.flash_attention = true;
+        else if (flag == "--recurrent-delta")
+            o.recurrent_delta = true;
         else if (flag == "--profile-phases")
             o.profile_phases = true;
         else if (flag == "--memory-fraction")
@@ -92,7 +94,7 @@ static Options options(int argc, char** argv) {
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                    "       [--serve [--max-waiting N]]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
-                   "       [--moe-exact-tiles] [--flash-attention] [--profile-moe] [--profile-phases]\n"
+                   "       [--moe-exact-tiles] [--flash-attention] [--recurrent-delta] [--profile-moe] [--profile-phases]\n"
                    "       --max-seqs defaults to 106 with --flash-attention, otherwise 80.\n"
                    "       --profile-moe defaults to 80 slots for its 80-row decode samples.\n";
             std::exit(0);
@@ -411,7 +413,7 @@ int main(int argc, char** argv) {
         o.context = std::min(o.context, model.c.max_context);
         if (o.serve) {
             Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.exact_tiles,
-                          o.flash_attention);
+                          o.flash_attention, o.recurrent_delta);
             serve(engine, model.c, o);
             return 0;
         }
@@ -431,7 +433,8 @@ int main(int argc, char** argv) {
             return 0;
 
         int seqs = std::min<size_t>(o.seqs, requests.size());
-        Engine engine(model, seqs, o.rows, o.context, o.fraction, o.exact_tiles, o.flash_attention);
+        Engine engine(model, seqs, o.rows, o.context, o.fraction, o.exact_tiles, o.flash_attention,
+                      o.recurrent_delta);
 
         if (!o.dump.empty())
             fs::create_directories(o.dump);
@@ -465,6 +468,7 @@ int main(int argc, char** argv) {
                         {"requests", requests.size()},
                         {"moe_exact_tiles", o.exact_tiles},
                         {"flash_attention", o.flash_attention},
+                        {"force_recurrent_delta", o.recurrent_delta},
                         {"profile_moe", o.profile_moe},
                         {"profile_phases", o.profile_phases},
                         {"trials", json::array()}};

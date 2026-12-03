@@ -15,7 +15,7 @@ struct Engine::Impl {
     std::vector<int> positions, mapped_pages;
 };
 
-Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool)
+Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, bool)
     : impl(std::make_unique<Impl>()), slots(max_seqs),
       pages(slots * ((context + page_size - 1) / page_size)), page_group(1) {
     impl->max_rows = max_rows;

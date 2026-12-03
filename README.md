@@ -37,6 +37,8 @@ printf '%s\n' '{"id":"first","input_ids":[9707,0],"max_new_tokens":12}' | ./qwen
 
 `--flash-attention`을 주면 전체 어텐션 층을 FlashAttention 2(v2.8.3.post2, `third_party/flash-attention`)의 split-KV 커널로 실행합니다. 이 커널은 KV 캐시를 키 타일 단위 블록(head_dim 256에서 64토큰)으로 읽으므로 요청의 KV 페이지도 그 단위로 할당합니다.
 
+이 경로의 Gated DeltaNet 층은 긴 prefill을 64토큰씩 나눠 처리합니다. 각 청크의 토큰 간 상호작용을 Tensor Core에서 계산하고, 같은 요청의 다음 청크에 FP32 상태를 넘깁니다. 디코드, 64토큰 미만의 꼬리, MoE 작업 공간에 들어가지 않은 구간은 순환 커널로 처리합니다. 청크 커널은 키와 값의 헤드 차원이 모두 16의 배수일 때 사용합니다. `--recurrent-delta`를 주면 모든 구간에 기존 순환 커널을 사용합니다.
+
 텍스트 프롬프트 실행(`transformers==5.22.2`, `jinja2` 필요):
 
 ```sh
@@ -117,6 +119,10 @@ print(data["choices"][0]["message"]["content"])
 NVIDIA A100 PCIe 80 GB 한 장에서 256개 요청(입력 142,827토큰, 출력 133,966토큰)을 처리했을 때 출력 처리량 중앙값은 **815.88토큰/초**입니다. ([측정 조건과 결과](worklog.md) · [결과 JSON](benchmarks/a100-bf16.json) · [성능 분석](https://github.com/Jake-Song/qwen.c/blob/cb34387/benchmarks/a100-bf16-performance.md))
 
 FlashAttention 2와 `--moe-exact-tiles`를 켜고 같은 256개 요청을 슬롯 설정별로 1회씩 측정했습니다. 출력 처리량은 80슬롯에서 1,221.3토큰/초, 106슬롯에서 1,362.9토큰/초(+11.6%), 112슬롯에서 1,334.8토큰/초였습니다. [슬롯별 측정 결과](benchmarks/a100-flash-attention-slot-throughput.json)
+
+106슬롯에서 같은 실행 파일로 Gated DeltaNet 스캔을 경로별 1회씩 비교했습니다. 기존 순환 경로는 1,364.6토큰/초, 64토큰 청크 경로는 1,394.2토큰/초(+2.17%)였습니다. 총 1,959스텝 중 prefill과 decode가 섞인 165스텝의 합계가 25.34초에서 23.19초로 줄었습니다. TTFT p95는 63.81초에서 62.07초로, ITL p95는 148.85 ms에서 134.03 ms로 줄었습니다. [측정 결과](benchmarks/a100-delta-chunk.json) · [원본 로그와 반환 토큰](benchmarks/a100-delta-chunk-raw.tar.gz)
+
+입력 이력을 고정한 27개 위치에서 두 경로의 로짓 값이 하나라도 달랐던 위치는 20개, 1위 토큰 ID가 달랐던 위치는 2개였습니다. 두 위치 모두 순환 경로에서 두 토큰이 공동 1위였습니다. 별도의 Hugging Face BF16 기준 15개 위치에서는 두 경로 모두 1위 토큰이 일치했습니다. 처리량 실험의 샘플링 설정(`temperature=0.6`, `seed=0`)에서는 첫 출력 토큰이 240/256개 요청에서, 전체 출력이 15/256개 요청에서 일치했습니다.
 
 ### 배치 벤치마크
 

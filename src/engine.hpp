@@ -49,7 +49,7 @@ public:
     // which FlashAttention reads as one block of its paged cache (1 with the native kernels).
     int slots, pages, page_group;
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
-           bool exact_tiles = false, bool flash_attention = false);
+           bool exact_tiles = false, bool flash_attention = false, bool recurrent_delta = false);
     ~Engine();
     void map_pages(int slot, const std::vector<int>& pages);
     std::vector<int> step(const Batch&, std::vector<float>* logits,

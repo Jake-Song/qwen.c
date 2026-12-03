@@ -30,6 +30,8 @@ def main():
                         help="launch only routed expert tiles, reading the count from the GPU for multi-row steps")
     parser.add_argument("--flash-attention", action="store_true",
                         help="run full attention with FlashAttention 2")
+    parser.add_argument("--recurrent-delta", action="store_true",
+                        help="use the token-by-token Gated DeltaNet scan for prefill")
     parser.add_argument("--profile-moe", action="store_true",
                         help="measure MoE stages on selected 80-request decode steps")
     parser.add_argument("--profile-phases", action="store_true",
@@ -59,6 +61,8 @@ def main():
             cmd.append("--moe-exact-tiles")
         if args.flash_attention:
             cmd.append("--flash-attention")
+        if args.recurrent_delta:
+            cmd.append("--recurrent-delta")
         if args.profile_moe:
             cmd.append("--profile-moe")
         if args.profile_phases:

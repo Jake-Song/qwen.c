@@ -16,7 +16,7 @@ struct Options {
     uint64_t seed = 0;
     bool serve = false;
     bool inspect = false, ignore_eos = false, warmup = false, profile_moe = false,
-         exact_tiles = false, profile_phases = false, flash_attention = false;
+         exact_tiles = false, profile_phases = false, flash_attention = false, recurrent_delta = false;
 };
 
 struct Request {

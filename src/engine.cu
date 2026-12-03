@@ -1,5 +1,6 @@
 #include "flash_attention.hpp"
 #include "kernels.cuh"
+#include "delta_chunk.cuh"
 #include <cublas_v2.h>
 #include <algorithm>
 #include <chrono>
@@ -220,6 +221,11 @@ struct Engine::Impl {
         route_weights, logits;
     Device<float> delta_qk;
     Device<float2> gates;
+    int delta_capacity = 0;
+    delta_chunk::Plan delta_plan;
+    Device<delta_chunk::Run> delta_runs;
+    Device<int> delta_starts;
+    Device<Segment> delta_recurrent;
     Device<void*> pointers;
     Device<Winner> winners;
     // Multi-row exact-tile batches read the routed tile count before the expert GEMMs.
@@ -253,7 +259,7 @@ struct Engine::Impl {
     std::unique_ptr<Event[]> phase_events;
 
     Impl(const Checkpoint& model, int seqs, int max_tokens, int limit, double memory_fraction,
-         bool exact_tiles, bool flash_attention)
+         bool exact_tiles, bool flash_attention, bool recurrent_delta)
         : c(model.c), max_rows(max_tokens), max_seqs(std::min(seqs, max_tokens)),
           page_stride(ceildiv(limit, page_size)),
           ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), exact_tiles(exact_tiles),
@@ -371,7 +377,19 @@ struct Engine::Impl {
         gates.allocate(r * c.value_heads);
         packed.allocate(packed_rows * c.hidden);
         CUDA(cudaMemset(packed.p, 0, packed_rows * c.hidden * sizeof(B)));
-        gateup.allocate(packed_rows * 2 * c.intermediate);
+        const size_t gateup_elements = packed_rows * 2 * c.intermediate;
+        gateup.allocate(gateup_elements);
+        // Chunk factors occupy idle MoE workspace. Excess chunks can always run recurrently.
+        if (flash && !recurrent_delta && limit >= delta_chunk::width && c.dk % 16 == 0 &&
+            c.dv % 16 == 0 && std::count(c.full.begin(), c.full.end(), false))
+            delta_capacity = std::min<size_t>(max_rows / delta_chunk::width,
+                                              gateup_elements * sizeof(B) /
+                                                  (c.value_heads * sizeof(delta_chunk::Factors)));
+        if (delta_capacity) {
+            delta_runs.allocate(std::min(delta_capacity, max_seqs));
+            delta_starts.allocate(delta_capacity);
+            delta_recurrent.allocate(max_seqs);
+        }
         activated.allocate(packed_rows * c.intermediate);
         pointers.allocate(6 * max_tiles);
         logits.allocate(size_t(max_seqs) * c.vocab);
@@ -430,7 +448,7 @@ struct Engine::Impl {
         std::cerr << "Loaded " << model.tensors.size() << " tensors on " << gpu.name << ", "
                   << max_seqs << " request slots, " << page_count << " KV pages"
                   << (exact_tiles ? ", exact MoE tiles" : "") << (flash ? ", FlashAttention 2" : "")
-                  << "\n";
+                  << (delta_runs.p ? ", 64-token DeltaNet prefill" : "") << "\n";
     }
     ~Impl() {
         if (host_tiles)
@@ -445,16 +463,26 @@ struct Engine::Impl {
         delta_inputs<<<dim3(n, c.key_heads), 256>>>(work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p,
                                                     gates.p, c.key_heads, c.value_heads, c.dk,
                                                     c.vwidth(), c.channels(), pitch);
-        dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
-
-        if (c.dk <= 128)
-            delta_scan<4><<<grid, 128>>>(delta_qk.p, work.p, gates.p, l.state.p, context.p,
-                                         segments.p, c.key_heads, c.value_heads, c.dk, c.dv,
-                                         c.channels());
-        else
-            delta_scan<8><<<grid, 128>>>(delta_qk.p, work.p, gates.p, l.state.p, context.p,
-                                         segments.p, c.key_heads, c.value_heads, c.dk, c.dv,
-                                         c.channels());
+        const Segment* recurrent = segments.p;
+        if (!delta_plan.runs.empty()) {
+            auto* factors = reinterpret_cast<delta_chunk::Factors*>(gateup.p);
+            delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, factors, delta_qk.p,
+                                 work.p, gates.p, l.state.p, context.p, c.key_heads, c.value_heads,
+                                 c.dk, c.dv);
+            recurrent = delta_recurrent.p;
+            ns = delta_plan.recurrent.size();
+        }
+        if (ns) {
+            dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
+            if (c.dk <= 128)
+                delta_scan<4><<<grid, 128>>>(delta_qk.p, work.p, gates.p, l.state.p, context.p,
+                                             recurrent, c.key_heads, c.value_heads, c.dk, c.dv,
+                                             c.channels());
+            else
+                delta_scan<8><<<grid, 128>>>(delta_qk.p, work.p, gates.p, l.state.p, context.p,
+                                             recurrent, c.key_heads, c.value_heads, c.dk, c.dv,
+                                             c.channels());
+        }
 
         gated_norm<<<dim3(n, c.value_heads), 256>>>(context.p, proj.p, l.gated_norm_weight.p,
                                                     c.value_heads, c.dv, pitch, c.channels(),
@@ -731,9 +759,9 @@ struct Engine::Impl {
 };
 
 Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, double fraction,
-               bool exact_tiles, bool flash_attention)
+               bool exact_tiles, bool flash_attention, bool recurrent_delta)
     : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, exact_tiles,
-                                  flash_attention)),
+                                  flash_attention, recurrent_delta)),
       slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group) {}
 Engine::~Engine() = default;
 size_t Engine::used_memory() const {
@@ -777,6 +805,12 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
     e.rows.upload(b.rows.data(), n);
     e.segments.upload(b.segments.data(), ns);
     e.samples.upload(b.samples.data(), outputs);
+    if (e.delta_capacity) {
+        e.delta_plan.build(b, e.delta_capacity);
+        e.delta_runs.upload(e.delta_plan.runs.data(), e.delta_plan.runs.size());
+        e.delta_starts.upload(e.delta_plan.starts.data(), e.delta_plan.starts.size());
+        e.delta_recurrent.upload(e.delta_plan.recurrent.data(), e.delta_plan.recurrent.size());
+    }
 
     if (e.flash)
         e.plan_flash(b.rows);
