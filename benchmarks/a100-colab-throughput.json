@@ -319,6 +319,29 @@
       "tools/benchmark.py": "39231bb36007471d7d97cbd40cddccb8a6613405bf0fcfbf07ef0144c911f4c8"
     }
   },
+  "matched_limits_control": {
+    "slots": 106,
+    "max_batch_tokens": 2048,
+    "context": 4096,
+    "memory_fraction": 0.98,
+    "request_order": "longest output first",
+    "workload_sha256": "199c6f016a1bff739fe399ef430e2e67b723ccc922222a34259e5aaa10a10243",
+    "trials_per_engine": 1,
+    "qwen.c": {
+      "commit": "d22628a",
+      "mtp_k": 3,
+      "prefill_batch_min": 0,
+      "cuda_graphs": 256,
+      "seconds": 54.154981877,
+      "steps": 470,
+      "max_active": 106,
+      "output_tokens_per_second": 2473.7520973466767,
+      "exploration_log": "router-k3-r2048-s106-m.98-p0.json"
+    },
+    "vllm_reference": "vllm.longest_first_k0",
+    "vllm_output_tokens_per_second": 2019.8504040537966,
+    "improvement_percent": 22.4720450772943
+  },
   "improvement_percent": {
     "vs_vllm_fifo": 45.98409730623922,
     "vs_vllm_longest_first": 30.082897534922616,
