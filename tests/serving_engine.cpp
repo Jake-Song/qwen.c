@@ -12,7 +12,7 @@ Checkpoint::Checkpoint(const std::filesystem::path&, bool) : c{} {
 
 struct Engine::Impl {
     int max_rows;
-    std::vector<int> positions, mapped_pages;
+    std::vector<int> positions, mapped_pages, journals, tentative;
 };
 
 Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, int,
@@ -22,6 +22,8 @@ Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, doubl
     impl->max_rows = max_rows;
     impl->positions.resize(slots);
     impl->mapped_pages.resize(slots);
+    impl->journals.resize(slots, -1);
+    impl->tentative.resize(slots);
 }
 
 Engine::~Engine() = default;
@@ -29,6 +31,8 @@ Engine::~Engine() = default;
 void Engine::map_pages(int slot, const std::vector<int>& allocated) {
     impl->positions.at(slot) = 0;
     impl->mapped_pages.at(slot) = allocated.size();
+    impl->journals.at(slot) = -1;
+    impl->tentative.at(slot) = 0;
 }
 
 size_t Engine::used_memory() const {
@@ -44,15 +48,25 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
     if (batch.rows.empty() || int(batch.rows.size()) > impl->max_rows)
         throw std::runtime_error("scheduler exceeded the step budget");
 
+    for (const auto& s : batch.segments) {
+        if (!s.accepted_drafts)
+            continue;
+        if (!batch.replay_drafts || s.accepted_journal != impl->journals.at(s.slot) ||
+            s.accepted_journal == s.draft || s.accepted_drafts > impl->tentative.at(s.slot))
+            throw std::runtime_error("invalid accepted draft journal");
+        impl->positions.at(s.slot) += s.accepted_drafts;
+    }
     for (const auto& row : batch.rows) {
         auto& position = impl->positions.at(row.slot);
         if (row.pos != position++ || row.pos >= impl->mapped_pages.at(row.slot) * page_size)
             throw std::runtime_error("invalid token position or KV reservation");
     }
 
-    for (const auto& s : batch.segments)
-        if (s.draft >= 0)
-            impl->positions.at(s.slot) -= s.length - 1;
+    for (const auto& s : batch.segments) {
+        impl->journals.at(s.slot) = s.draft;
+        impl->tentative.at(s.slot) = s.draft >= 0 ? s.length - 1 : 0;
+        impl->positions.at(s.slot) -= impl->tentative.at(s.slot);
+    }
 
     // The short prompt (1) generates three UTF-8 bytes (2..4) and EOS (5).
     // The long prompt (6) repeats until the scheduler cancels it or hits its output limit.
@@ -64,11 +78,6 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
 
     std::this_thread::sleep_for(std::chrono::milliseconds(12));
     return output;
-}
-
-void Engine::commit_drafts(const std::vector<DraftCommit>& accepted) {
-    for (const auto& c : accepted)
-        impl->positions.at(c.slot) += c.count;
 }
 
 std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>&,

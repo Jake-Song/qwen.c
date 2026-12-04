@@ -10,9 +10,7 @@ struct Row {
 struct Segment {
     int first, length, slot, position;
     int draft = -1; // Offset of the first tentative successor in the layer journals.
-};
-struct DraftCommit {
-    int slot, first, count;
+    int accepted_journal = -1, accepted_drafts = 0;
 };
 struct Sample {
     int row;
@@ -24,6 +22,7 @@ struct Batch {
     std::vector<Segment> segments;
     std::vector<Sample> samples;
     int decode_rows = 0, draft_rows = 0;
+    bool replay_drafts = false;
     bool is_decode80() const { return !draft_rows && decode_rows == 80 && rows.size() == 80; }
 };
 
@@ -67,7 +66,6 @@ public:
     std::vector<int> step(const Batch&, std::vector<float>* logits,
                           std::vector<MoeLayerProfile>* profile = nullptr,
                           StepPhases* phases = nullptr);
-    void commit_drafts(const std::vector<DraftCommit>& accepted);
     std::vector<int> draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
                            const std::vector<Sample>& samples, bool target_hidden);
     size_t used_memory() const;

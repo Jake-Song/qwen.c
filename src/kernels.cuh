@@ -486,18 +486,29 @@ __global__ void gate_attention(B* out, const B* proj, int heads, int kvh) {
 template <bool verify = false>
 __global__ void convolution(const B* proj, const B* weights, B* history, B* values,
                             const Segment* segments, int channels, int pitch, int kernel,
-                            B* journal = nullptr) {
+                            B* journal = nullptr, int draft_depth = 0) {
     int c = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (c >= channels)
         return;
 
     Segment s = segments[blockIdx.y];
-    size_t start = size_t(s.slot) * (kernel - 1) * channels + c;
+    const int taps = kernel - 1;
+    size_t start = size_t(s.slot) * taps * channels + c;
+    const size_t log_base = size_t(s.slot) * draft_depth;
     float window[8];
 
-    for (int k = 0; k < kernel - 1; ++k)
-        window[k] = s.position ? f(history[start + k * channels]) : 0;
+    for (int k = 0; k < taps; ++k) {
+        int source = k;
+        if constexpr (verify) {
+            source += s.accepted_drafts;
+            if (source >= taps) {
+                window[k] = f(journal[(log_base + source - taps) * channels + c]);
+                continue;
+            }
+        }
+        window[k] = s.position ? f(history[start + source * channels]) : 0;
+    }
 
     for (int t = s.first; t < s.first + s.length; ++t) {
         window[kernel - 1] = f(proj[size_t(t) * pitch + c]);
@@ -516,7 +527,7 @@ __global__ void convolution(const B* proj, const B* weights, B* history, B* valu
                     for (int k = 0; k < kernel - 1; ++k)
                         history[start + k * channels] = bf(window[k]);
                 } else {
-                    journal[size_t(s.draft + t - s.first - 1) * channels + c] =
+                    journal[(log_base + t - s.first - 1) * channels + c] =
                         proj[size_t(t) * pitch + c];
                 }
             }
@@ -561,7 +572,8 @@ __global__ void delta_inputs(const B* values, const B* proj, const float* alog, 
 template <int words, bool verify = false>
 __global__ void delta_scan(const float* qk, const B* values, const float2* gates, float* state,
                            B* out, const Segment* segments, int kh, int vh, int dk, int dv,
-                           int channels, float* journal = nullptr) {
+                           int channels, float* changes = nullptr, float* factors = nullptr,
+                           int draft_depth = 0) {
     int lane = threadIdx.x % 32, v = blockIdx.x * 4 + threadIdx.x / 32, h = blockIdx.y;
 
     if (v >= dv)
@@ -577,9 +589,26 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
         memory[j] = s.position && i < dk ? column[i] : 0;
     }
 
+    const int kw = kh * dk, key_head = h / (vh / kh), vw = vh * dv;
+    const size_t log_base = size_t(s.slot) * draft_depth;
+    if constexpr (verify) {
+        // A warp exclusively owns the rank-one change for its value column. It can
+        // read that change here and overwrite it later, just as the convolution can
+        // reuse each channel's history log. Only shared keys and gates need two banks.
+        for (int t = 0; t < s.accepted_drafts; ++t) {
+            const float* log = factors + size_t(s.accepted_journal + t) * (kw + vh);
+            const float decay = log[kw + h], change = changes[(log_base + t) * vw + h * dv + v];
+#pragma unroll
+            for (int j = 0; j < words; ++j) {
+                int i = lane + 32 * j;
+                if (i < dk)
+                    memory[j] = fmaf(change, log[key_head * dk + i], memory[j] * decay);
+            }
+        }
+    }
+
     for (int t = s.first; t < s.first + s.length; ++t) {
-        int kw = kh * dk;
-        const float* q = qk + size_t(t) * 2 * kw + (h / (vh / kh)) * dk;
+        const float* q = qk + size_t(t) * 2 * kw + key_head * dk;
         float2 gate = gates[size_t(t) * vh + h];
         float keys[words], predicted = 0;
 
@@ -615,12 +644,13 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
                     if (lane + 32 * j < dk)
                         column[lane + 32 * j] = memory[j];
             } else if (s.draft >= 0) {
-                float* log = journal + size_t(s.draft + t - s.first - 1) * (kw + vh * dv + vh);
+                const int offset = t - s.first - 1;
                 if (!lane)
-                    log[kw + h * dv + v] = change;
+                    changes[(log_base + offset) * vw + h * dv + v] = change;
                 if (!v) {
+                    float* log = factors + size_t(s.draft + offset) * (kw + vh);
                     if (!lane)
-                        log[kw + vh * dv + h] = gate.x;
+                        log[kw + h] = gate.x;
                     if (h % (vh / kh) == 0)
                         for (int j = 0; j < words; ++j)
                             if (lane + 32 * j < dk)
@@ -698,25 +728,83 @@ __global__ void route(const B* proj, int pitch, int experts, int top, int* count
     }
 }
 
-constexpr int moe_tile_rows = 16;
+// Pack the BF16 score and a tie-break on the expert ID into a key for SM80's warp max.
+__device__ inline unsigned expert_key(B score, int id) {
+    const unsigned bits = __float_as_uint(f(score)) >> 16;
+    const unsigned magnitude = bits & 0x7fff;
+    unsigned ordered = bits ^ (bits & 0x8000 ? 0xffff : 0x8000);
+    if (!magnitude)
+        ordered = 0x8000; // The ordering treats +0 and -0 as equal.
+    if (magnitude > 0x7f80)
+        ordered = 0;
+    return (ordered << 8) | (255 - id);
+}
 
-__global__ void tile_offsets(const int* counts, int* offsets, int experts) {
+// Four tokens per block. Each warp reduces the best remaining expert for each of eight ranks.
+__global__ void route_256_top8(const B* proj, int pitch, int rows, int* counts, int* expert,
+                               int* within, B* weights) {
+    constexpr unsigned mask = 0xffffffff;
+    const int row = 4 * blockIdx.x + threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (row >= rows)
+        return;
+    const B* logits = proj + size_t(row) * pitch;
+    unsigned keys[8], local = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const int id = lane + 32 * i;
+        keys[i] = expert_key(logits[id], id);
+        local = max(local, keys[i]);
+    }
+
+    int selected = 0;
+#pragma unroll
+    for (int rank = 0; rank < 8; ++rank) {
+        const unsigned best = __reduce_max_sync(mask, local);
+        if (lane == rank)
+            selected = 255 - (best & 255);
+        if (rank < 7 && local == best) {
+            local = 0;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                keys[i] = keys[i] == best ? 0 : keys[i];
+                local = max(local, keys[i]);
+            }
+        }
+    }
+
+    const float score = f(logits[selected]), largest = __shfl_sync(mask, score, 0);
+    const float relative = lane < 8 ? expf(score - largest) : 0;
+    float sum = 0;
+#pragma unroll
+    for (int rank = 0; rank < 8; ++rank)
+        sum += __shfl_sync(mask, relative, rank);
+    if (lane < 8) {
+        const int index = row * 8 + lane;
+        weights[index] = bf(relative / sum);
+        expert[index] = selected;
+        within[index] = atomicAdd(counts + selected, 1);
+    }
+}
+
+constexpr int moe_tile_rows = 16, moe_wide_tile_rows = 32;
+
+__global__ void tile_offsets(const int* counts, int* offsets, int experts, int tile_rows) {
     int total = 0;
 
     for (int e = 0; e < experts; ++e) {
         offsets[e] = total;
-        total += (counts[e] + moe_tile_rows - 1) / moe_tile_rows;
+        total += (counts[e] + tile_rows - 1) / tile_rows;
     }
 
     offsets[experts] = total;
 }
 __global__ void permute(const B* x, B* packed, const int* ids, int* within, const int* offsets,
-                        int top, int hidden) {
+                        int top, int hidden, int tile_rows) {
     int n = blockIdx.x;
     __shared__ int dst;
 
     if (!threadIdx.x) {
-        dst = offsets[ids[n]] * moe_tile_rows + within[n];
+        dst = offsets[ids[n]] * tile_rows + within[n];
         within[n] = dst;
     }
 
@@ -791,20 +879,27 @@ struct Winner {
 __device__ inline Winner best(Winner a, Winner b) {
     return (b.score > a.score || (b.score == a.score && b.id < a.id)) ? b : a;
 }
-__device__ inline Winner block_best(Winner x) {
-    __shared__ Winner winners[256];
-    int i = threadIdx.x;
-    winners[i] = x;
-    __syncthreads();
-
-    for (int step = 128; step; step /= 2) {
-        if (i < step)
-            winners[i] = best(winners[i], winners[i + step]);
-
-        __syncthreads();
+__device__ inline Winner warp_best(Winner win) {
+#pragma unroll
+    for (int step = 16; step; step /= 2) {
+        Winner other = {__shfl_down_sync(0xffffffff, win.score, step),
+                        __shfl_down_sync(0xffffffff, win.id, step)};
+        win = best(win, other);
     }
+    return win;
+}
 
-    return winners[0];
+// One winner per 256-thread block. Only thread zero consumes the returned winner.
+__device__ inline Winner block_best(Winner win) {
+    __shared__ Winner warp_winners[8];
+    const int i = threadIdx.x;
+    win = warp_best(win);
+    if ((i & 31) == 0)
+        warp_winners[i / 32] = win;
+    __syncthreads();
+    if (i < 32)
+        return warp_best(i < 8 ? warp_winners[i] : Winner{-CUDART_INF_F, INT_MAX});
+    return win;
 }
 __host__ __device__ inline uint64_t mix64(uint64_t x) {
     x += 0x9e3779b97f4a7c15ULL;
@@ -813,31 +908,65 @@ __host__ __device__ inline uint64_t mix64(uint64_t x) {
     return x ^ (x >> 31);
 }
 constexpr int sample_tile = 1024;
+__device__ inline float add_gumbel(float logit, float temperature, uint64_t random) {
+    double u = (double(random >> 12) + 0.5) * 0x1.0p-52;
+    return logit - temperature * logf(float(-log(u)));
+}
+
+template <bool prune = true>
 __global__ void sample_tiles(const B* logits, const Sample* samples, Winner* out, int vocab) {
-    int r = blockIdx.y;
-    Winner win = {-CUDART_INF_F, INT_MAX};
-    Sample s = samples[r];
+    constexpr int thread_rows = sample_tile / 256;
+    const int row = blockIdx.y, first = blockIdx.x * sample_tile + threadIdx.x;
+    const Sample sample = samples[row];
+    const bool stochastic = sample.temperature > 0;
+    const Winner empty = {-CUDART_INF_F, INT_MAX};
+    Winner winner = empty;
+    float values[thread_rows];
 
-    for (int j = threadIdx.x; j < sample_tile; j += blockDim.x) {
-        int id = blockIdx.x * sample_tile + j;
-
-        if (id >= vocab)
-            break;
-
-        float score = f(logits[size_t(r) * vocab + id]);
-
-        if (s.temperature > 0) {
-            double u = (double(mix64(s.seed + id) >> 12) + 0.5) * 0x1.0p-52;
-            score -= s.temperature * logf(float(-log(u)));
-        }
-
-        win = best(win, {score, id});
+#pragma unroll
+    for (int i = 0; i < thread_rows; ++i) {
+        const int token = first + 256 * i;
+        float logit = token < vocab ? f(logits[size_t(row) * vocab + token]) : -CUDART_INF_F;
+        values[i] = logit;
+        if ((!stochastic || prune) && token < vocab)
+            winner = best(winner, {logit, token});
     }
 
-    win = block_best(win);
+    if (stochastic) {
+        float lower = -CUDART_INF_F;
+        if constexpr (prune) {
+            __shared__ float lower_bound;
+            Winner highest = block_best(winner);
+            if (!threadIdx.x)
+                lower_bound = highest.id == INT_MAX
+                                  ? -CUDART_INF_F
+                                  : add_gumbel(highest.score, sample.temperature,
+                                               mix64(sample.seed + highest.id));
+            __syncthreads();
+            lower = lower_bound;
+        }
+        winner = empty;
+#pragma unroll
+        for (int i = 0; i < thread_rows; ++i) {
+            const int token = first + 256 * i;
+            if (token >= vocab)
+                continue;
+            const uint64_t random = mix64(sample.seed + token);
+            if constexpr (prune) {
+                // With L leading ones, 1 - u is at least 2^(-L-1). Since -log(u)
+                // is at least 1 - u, the Gumbel term cannot exceed (L+1) * log(2).
+                // Use an upper-rounded bound and keep ties for the original token ordering.
+                const float upper_noise = 0.7f * (min(__clzll(~random), 52) + 1);
+                if (__fmaf_ru(sample.temperature, upper_noise, values[i]) < lower)
+                    continue;
+            }
+            winner = best(winner, {add_gumbel(values[i], sample.temperature, random), token});
+        }
+    }
 
+    winner = block_best(winner);
     if (!threadIdx.x)
-        out[size_t(r) * gridDim.x + blockIdx.x] = win;
+        out[size_t(row) * gridDim.x + blockIdx.x] = winner;
 }
 __global__ void sample_final(const Winner* tiles, int* ids, int count) {
     Winner w = {-CUDART_INF_F, INT_MAX};

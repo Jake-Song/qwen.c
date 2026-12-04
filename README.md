@@ -39,7 +39,7 @@ printf '%s\n' '{"id":"first","input_ids":[9707,0],"max_new_tokens":12}' | ./qwen
 
 이 경로의 Gated DeltaNet 층은 긴 prefill을 64토큰씩 나눠 처리합니다. 각 청크의 토큰 간 상호작용을 Tensor Core에서 계산하고, 같은 요청의 다음 청크에 FP32 상태를 넘깁니다. 디코드, 64토큰 미만의 꼬리, MoE 작업 공간에 들어가지 않은 구간은 순환 커널로 처리합니다. 청크 커널은 키와 값의 헤드 차원이 모두 16의 배수일 때 사용합니다. `--recurrent-delta`를 주면 모든 구간에 기존 순환 커널을 사용합니다.
 
-`--mtp-k K`는 한 번의 검증에 제안할 **draft 토큰 수**입니다. 기본값은 0이고, 1부터 3까지 지정하면 체크포인트의 BF16 MTP 헤드를 로드합니다. 헤드는 직전 hidden state와 다음 토큰의 임베딩을 결합해 초안을 만듭니다. 본 모델은 초안을 한 번에 검증하고, 연속해서 일치한 토큰과 본 모델이 선택한 다음 토큰을 반환합니다. `K=3`이면 한 라운드에서 최대 4토큰을 반환합니다. 샘플링에서는 두 모델이 같은 출력 위치에 같은 난수를 사용합니다. EOS, 요청별 출력 상한과 남은 배치 공간에 따라 라운드가 짧아질 수 있습니다. [vLLM의 Qwen3.5 MTP 헤드 구현](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/qwen3_5_mtp.py)
+`--mtp-k K`는 한 번의 검증에 제안할 **draft 토큰 수**입니다. 기본값은 0이고, 1부터 8까지 지정하면 체크포인트의 BF16 MTP 헤드를 로드합니다. 헤드는 직전 hidden state와 다음 토큰의 임베딩을 결합해 초안을 만듭니다. 본 모델은 초안을 한 번에 검증하고, 연속해서 일치한 토큰과 본 모델이 선택한 다음 토큰을 반환합니다. `K=3`이면 한 라운드에서 최대 4토큰을 반환합니다. 샘플링에서는 두 모델이 같은 출력 위치에 같은 난수를 사용합니다. EOS, 요청별 출력 상한과 남은 배치 공간에 따라 라운드가 짧아질 수 있습니다. [vLLM의 Qwen3.5 MTP 헤드 구현](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/qwen3_5_mtp.py)
 
 라우팅된 전문가 행렬곱은 Tensor Core 커널이 GPU에 기록된 실제 타일 수를 읽어 그만큼만 계산합니다. 층마다 타일 수를 CPU로 읽지 않으므로 `--moe-exact-tiles`는 더 이상 필요하지 않으며, 예전 명령과의 호환을 위해 옵션만 받습니다.
 
@@ -168,6 +168,9 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 - `--moe-exact-tiles`: 이전 명령과의 호환용입니다. 현재는 항상 실제 타일 수만 실행합니다.
 - `--cuda-graphs N`: 보관할 CUDA Graph 수를 바이너리에 전달합니다. `0`이면 그래프 없이 측정합니다.
 - `--flash-attention`: 전체 어텐션을 FlashAttention 2로 실행하는 경로 측정
+- `--longest-output-first`는 큐 전체를 알고 있는 오프라인 배치에서 최대 출력 토큰이 큰 요청부터 실행합니다. 동일한 출력 상한의 요청은 제출 순서를 따릅니다.
+- `--max-batch-tokens N`은 한 스텝에서 처리할 입력·검증 행의 총 상한입니다. 기본값은 2,048입니다.
+- `--prefill-batch-min N`은 디코드가 진행 중일 때 대기 중인 프리필을 묶습니다. 입력이 N행보다 적으면 최대 두 스텝 기다리며, 옵션을 생략하면 바로 처리합니다.
 - `--max-seqs N`은 CLI, 서버, 벤치마크에서 동시에 사용할 요청 슬롯의 상한입니다. 기본값은 FlashAttention 2에서 106, 기존 어텐션 경로에서 80입니다. `--profile-moe`는 80요청 디코드를 측정하므로 기본값이 80입니다.
 - `--repeat N`으로 워밍업 후 측정 횟수를 지정합니다. 기본값은 처리량 측정 3회, 프로파일링 1회입니다.
 - `--mtp-k K`를 켜면 결과의 `mtp`에 초안 위치별 제안 수, 앞선 초안이 모두 채택되어 비교한 수, 채택 수를 기록합니다. 한 라운드에서 함께 반환한 토큰끼리의 네이티브 ITL은 0입니다.

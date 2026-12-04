@@ -70,9 +70,11 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
     return nullptr;
 }
 
-Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth)
-    : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth), slots(engine.slots),
-      blocks(engine.pages / engine.page_group) {
+Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min)
+    : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth), prefill_batch_min(prefill_batch_min),
+      slots(engine.slots),
+      blocks(engine.pages / engine.page_group), proposed(std::max(3, mtp_depth)),
+      accepted(proposed.size()), eligible(proposed.size()) {
     std::iota(slots.rbegin(), slots.rend(), 0);
     std::iota(blocks.rbegin(), blocks.rend(), 0);
 }
@@ -132,12 +134,39 @@ static Sample output_sample(const Request& r, int row, size_t index) {
     return {row, r.temperature, r.seed + 0x9e3779b97f4a7c15ULL * (index + 1)};
 }
 
+bool Scheduler::defer_prefill(int decode_rows) {
+    constexpr int max_delay = 2;
+    if (!prefill_batch_min || !decode_rows || deferred_prefill_steps == max_delay) {
+        deferred_prefill_steps = 0;
+        return false;
+    }
+
+    const int threshold = std::min(prefill_batch_min, max_rows - decode_rows);
+    int prompts = 0;
+    for (const auto& sequence : active) {
+        if (sequence.generated.empty())
+            prompts += int(sequence.request.prompt.size()) - sequence.position;
+        if (prompts >= threshold)
+            break;
+    }
+    if (prompts > 0 && prompts < threshold) {
+        ++deferred_prefill_steps;
+        return true;
+    }
+    deferred_prefill_steps = 0;
+    return false;
+}
+
 ScheduledBatch Scheduler::next_batch() {
     ScheduledBatch step;
     auto& b = step.batch;
     // Requests have at least one generated ID exactly when they have reached decode.
     // Sampling happens after both passes, so a request finishing prefill is visited once.
     for (bool decode : {true, false}) {
+        // A partially filled mixed batch rereads the model weights. While decode can
+        // make progress, wait for more prompt rows, bounded by two scheduling steps.
+        if (!decode && defer_prefill(b.decode_rows))
+            break;
         for (auto it = active.begin(); it != active.end(); ++it) {
             if (int(b.rows.size()) == max_rows)
                 break;
@@ -152,8 +181,16 @@ ScheduledBatch Scheduler::next_batch() {
             int n = decode ? std::min({1 + int(it->drafts.size()), max_rows - first,
                                        r.limit - int(it->generated.size())})
                            : std::min(max_rows - first, prompt - it->position);
-            int journal = decode && n > 1 ? b.draft_rows : -1;
-            b.segments.push_back({first, n, it->slot, it->position, journal});
+            // Each slot has two journal ranges. Replay the accepted prefix from the previous
+            // step while writing tentative updates to the other range. If the request does not
+            // fit in this step, its journal is kept until it is scheduled again.
+            const int base = 2 * mtp_depth * it->slot;
+            const int journal = decode && n > 1
+                                    ? base + (it->accepted_journal == base ? mtp_depth : 0)
+                                    : -1;
+            b.replay_drafts |= it->accepted_drafts > 0;
+            b.segments.push_back({first, n, it->slot, it->position, journal, it->accepted_journal,
+                                  it->accepted_drafts});
             if (mtp_depth)
                 step.owners.push_back(it);
             if (decode) {
@@ -194,7 +231,6 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
     std::vector<Row> rows;
     std::vector<int> source, keep;
     std::vector<Sample> selections;
-    std::vector<DraftCommit> commits;
     int sample = 0;
     for (size_t i = 0; i < step.batch.segments.size(); ++i) {
         auto it = step.owners[i];
@@ -223,10 +259,9 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
             if (eos)
                 break;
         }
-        if (decode && emitted > 1) {
-            commits.push_back({s.slot, s.draft, emitted - 1});
-            it->position += emitted - 1;
-        }
+        it->accepted_drafts = decode ? emitted - 1 : 0;
+        it->accepted_journal = it->accepted_drafts ? s.draft : -1;
+        it->position += it->accepted_drafts;
         it->drafts.clear();
         int out_index = int(it->generated.size()) + emitted;
         int depth = std::min(mtp_depth, r.limit - out_index - 1);
@@ -249,7 +284,6 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
         }
         sample += count;
     }
-    engine.commit_drafts(commits);
     for (int d = 0; !rows.empty(); ++d) {
         auto ids = engine.draft(rows, source, selections, d == 0);
         std::vector<Row> more;

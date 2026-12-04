@@ -36,9 +36,13 @@ struct Plan {
                     starts.push_back(s.first + i * width);
             }
             int done = count * width;
-            if (done < s.length)
-                recurrent.push_back(
-                    {s.first + done, s.length - done, s.slot, s.position + done, s.draft});
+            if (done < s.length) {
+                Segment tail = s;
+                tail.first += done;
+                tail.length -= done;
+                tail.position += done;
+                recurrent.push_back(tail);
+            }
         }
     }
 };

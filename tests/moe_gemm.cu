@@ -49,6 +49,7 @@ __global__ void fill(B* x, size_t n, uint64_t seed, float scale) {
 }
 
 // The pointer table the cuBLAS path built, from offsets on the host.
+template <int tile_rows>
 static std::vector<void*> pointers(const std::vector<int>& offsets, int experts, B* packed,
                                    B* gateup, B* activated, const B* w1, const B* w2, int hidden,
                                    int mid) {
@@ -57,7 +58,7 @@ static std::vector<void*> pointers(const std::vector<int>& offsets, int experts,
 
     for (int e = 0; e < experts; ++e)
         for (int t = offsets[e]; t < offsets[e + 1]; ++t) {
-            size_t row = size_t(t) * moe_tile_rows;
+            size_t row = size_t(t) * tile_rows;
             table[t] = const_cast<B*>(w1) + size_t(e) * 2 * mid * hidden;
             table[tiles + t] = packed + row * hidden;
             table[2 * tiles + t] = gateup + row * 2 * mid;
@@ -97,11 +98,12 @@ static double compare(const char* name, const std::vector<B>& actual,
     return relative;
 }
 
+template <int tile_rows>
 static void run(int hidden, int mid, int experts, int top, int rows, std::mt19937& rng,
                 cublasHandle_t blas) {
-    const int bound = std::min(rows * top, (rows * top + moe_tile_rows - 1) / moe_tile_rows +
+    const int bound = std::min(rows * top, (rows * top + tile_rows - 1) / tile_rows +
                                                experts - 1);
-    const size_t packed_rows = size_t(bound) * moe_tile_rows;
+    const size_t packed_rows = size_t(bound) * tile_rows;
     // Skewed routing: a few experts are popular, as in the recorded routing.
     std::vector<double> weight(experts);
     for (int e = 0; e < experts; ++e)
@@ -138,36 +140,36 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
     d_counts.upload(counts);
     ids.upload(expert);
     order.upload(within);
-    tile_offsets<<<1, 1>>>(d_counts.p, offsets.p, experts);
-    permute<<<rows * top, 128>>>(x.p, packed.p, ids.p, order.p, offsets.p, top, hidden);
+    tile_offsets<<<1, 1>>>(d_counts.p, offsets.p, experts, tile_rows);
+    permute<<<rows * top, 128>>>(x.p, packed.p, ids.p, order.p, offsets.p, top, hidden, tile_rows);
     check(cudaMemcpy(reference_packed.p, packed.p, packed.n * sizeof(B), cudaMemcpyDeviceToDevice));
     std::vector<int> host_offsets = offsets.host();
     const int tiles = host_offsets[experts];
-    std::printf("hidden %d mid %d experts %d top %d rows %d: %d of %d tiles\n", hidden, mid,
-                experts, top, rows, tiles, bound);
+    std::printf("hidden %d mid %d experts %d top %d rows %d: %d of %d %d-row tiles\n", hidden, mid,
+                experts, top, rows, tiles, bound, tile_rows);
 
-    auto table = pointers(host_offsets, experts, reference_packed.p, gateup.p,
+    auto table = pointers<tile_rows>(host_offsets, experts, reference_packed.p, gateup.p,
                           reference_activated.p, w1.p, w2.p, hidden, mid);
     Buffer<void*> d_table(table.size());
     d_table.upload(table);
     void** ptrs = d_table.p;
     const float one = 1, zero = 0;
     auto reference = [&] {
-        check(cublasGemmBatchedEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, 2 * mid, moe_tile_rows, hidden,
+        check(cublasGemmBatchedEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, 2 * mid, tile_rows, hidden,
                                   &one, ptrs, CUDA_R_16BF, hidden, ptrs + tiles, CUDA_R_16BF,
                                   hidden, &zero, ptrs + 2 * tiles, CUDA_R_16BF, 2 * mid, tiles,
                                   CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-        swiglu<<<(tiles * moe_tile_rows * mid + 255) / 256, 256>>>(
-            gateup.p, reference_activated.p, tiles * moe_tile_rows, mid, 2 * mid, 0);
-        check(cublasGemmBatchedEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, hidden, moe_tile_rows, mid, &one,
+        swiglu<<<(tiles * tile_rows * mid + 255) / 256, 256>>>(
+            gateup.p, reference_activated.p, tiles * tile_rows, mid, 2 * mid, 0);
+        check(cublasGemmBatchedEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, hidden, tile_rows, mid, &one,
                                   ptrs + 3 * tiles, CUDA_R_16BF, mid, ptrs + 4 * tiles,
                                   CUDA_R_16BF, mid, &zero, ptrs + 5 * tiles, CUDA_R_16BF, hidden,
                                   tiles, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
     };
     auto fused = [&] {
-        moe_gemm::Experts::up(packed.p, w1.p, activated.p, offsets.p, experts, bound, hidden, mid,
+        moe_gemm::Experts::up<tile_rows>(packed.p, w1.p, activated.p, offsets.p, experts, bound, hidden, mid,
                               0);
-        moe_gemm::Experts::down(activated.p, w2.p, packed.p, offsets.p, experts, bound, hidden, mid,
+        moe_gemm::Experts::down<tile_rows>(activated.p, w2.p, packed.p, offsets.p, experts, bound, hidden, mid,
                                 0);
     };
     reference();
@@ -175,7 +177,7 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
     check(cudaDeviceSynchronize());
     check(cudaGetLastError());
 
-    const size_t used = size_t(tiles) * moe_tile_rows;
+    const size_t used = size_t(tiles) * tile_rows;
     auto act = activated.host(), ref_act = reference_activated.host();
     compare("activated", act, ref_act, used, mid);
 
@@ -232,10 +234,15 @@ int main(int argc, char** argv) {
         std::mt19937 rng(0);
         // The tiny validation fixture, then Qwen3.5-35B-A3B at the batch sizes the engine runs:
         // one request, small batches, 106 slots, 106 slots with three drafts, a prefill step.
-        run(64, 64, 8, 2, 5, rng, blas);
-        run(64, 64, 8, 2, 80, rng, blas);
-        for (int rows : {1, 8, 32, 80, 106, 424, 2048})
-            run(2048, 512, 256, 8, rows, rng, blas);
+        run<moe_tile_rows>(64, 64, 8, 2, 5, rng, blas);
+        run<moe_tile_rows>(64, 64, 8, 2, 80, rng, blas);
+        for (int rows : {1, 8, 32, 80, 106, 424, 2048}) {
+            auto same_routing = rng;
+            run<moe_tile_rows>(2048, 512, 256, 8, rows, rng, blas);
+            if (rows >= 424)
+                run<moe_wide_tile_rows>(2048, 512, 256, 8, rows, same_routing, blas);
+        }
+        run<moe_wide_tile_rows>(64, 64, 8, 2, 80, rng, blas);
         cublasDestroy(blas);
         std::printf("passed\n");
     } catch (const std::exception& e) {

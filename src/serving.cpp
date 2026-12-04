@@ -49,7 +49,7 @@ class Worker {
 public:
     Worker(Engine& engine, const Config& config, const Options& options)
         : engine(engine), config(config), options(options),
-          scheduler(engine, options.rows, options.mtp_depth) {}
+          scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min) {}
     bool idle() const { return scheduler.running() == 0; }
 
     void command(const std::string& line) {

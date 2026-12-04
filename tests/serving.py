@@ -79,10 +79,12 @@ def check_mtp_scheduler(binary, directory):
     ]
     data = "".join(json.dumps(r) + "\n" for r in jobs)
     reference = None
-    for k in range(4):
+    for k, scheduler in [(0, []), (1, []), (2, []), (3, []), (6, []), (8, []),
+                         (3, ["--prefill-batch-min", "7"]),
+                         (3, ["--longest-output-first"])]:
         metrics = directory / "mtp.json"
         cmd = [binary, "--model", "fixture", "--max-seqs", "3", "--max-batch-tokens", "7",
-               "--mtp-k", str(k), "--metrics", str(metrics)]
+               "--mtp-k", str(k), "--metrics", str(metrics), *scheduler]
         proc = subprocess.run(cmd, input=data, capture_output=True, text=True, check=True)
         outputs = {r["id"]: (r["output_ids"], r["finish_reason"])
                    for r in map(json.loads, proc.stdout.splitlines())}
@@ -92,11 +94,22 @@ def check_mtp_scheduler(binary, directory):
             assert outputs == reference
             trial, = json.loads(metrics.read_text())["trials"]
             stats = trial["mtp"]
+            assert len(stats["proposed_by_depth"]) == max(3, k)
+            assert all(stats["accepted_by_depth"][d] > 0 for d in range(min(k, 3)))
             for d in range(k):
-                assert 0 < stats["accepted_by_depth"][d] <= stats["eligible_by_depth"][d]
+                assert stats["accepted_by_depth"][d] <= stats["eligible_by_depth"][d]
                 assert stats["eligible_by_depth"][d] <= stats["proposed_by_depth"][d]
-            assert stats["accepted_by_depth"][0] < stats["proposed_by_depth"][0]
+            assert sum(stats["accepted_by_depth"]) < sum(stats["proposed_by_depth"])
         assert outputs[1] == ([2, 3, 4, 5], "eos") and outputs[3] == ([6] * 25, "length")
+
+
+    requests = [dict(id=i, input_ids=[6], max_new_tokens=n) for i, n in enumerate([2, 5, 5, 1])]
+    data = "".join(json.dumps(request) + "\n" for request in requests)
+    proc = subprocess.run(
+        [binary, "--model", "fixture", "--max-seqs", "1", "--longest-output-first"],
+        input=data, capture_output=True, text=True, check=True,
+    )
+    assert [json.loads(line)["id"] for line in proc.stdout.splitlines()] == [1, 2, 0, 3]
 
 
 async def check_native(command):

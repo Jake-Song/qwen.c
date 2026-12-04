@@ -45,6 +45,8 @@ static Options options(int argc, char** argv) {
             o.model = value();
         else if (flag == "--serve")
             o.serve = true;
+        else if (flag == "--longest-output-first")
+            o.longest_output_first = true;
         else if (flag == "--max-waiting")
             o.max_waiting = positive(value(), 65535);
         else if (flag == "--input")
@@ -57,6 +59,8 @@ static Options options(int argc, char** argv) {
             o.seqs = positive(value(), 65535);
         else if (flag == "--max-batch-tokens")
             o.rows = positive(value(), 65536);
+        else if (flag == "--prefill-batch-min")
+            o.prefill_batch_min = positive(value(), 65536);
         else if (flag == "--max-context")
             o.context = positive(value(), 1048576);
         else if (flag == "--repeat")
@@ -71,7 +75,7 @@ static Options options(int argc, char** argv) {
             o.flash_attention = true;
         else if (flag == "--mtp-k") {
             auto k = value();
-            o.mtp_depth = k == "0" ? 0 : positive(k, 3);
+            o.mtp_depth = k == "0" ? 0 : positive(k, max_mtp_depth);
         } else if (flag == "--recurrent-delta")
             o.recurrent_delta = true;
         else if (flag == "--profile-phases")
@@ -97,9 +101,10 @@ static Options options(int argc, char** argv) {
             std::cout
                 << "qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
-                   "       [--serve [--max-waiting N]]\n"
+                   "       [--serve [--max-waiting N]] [--prefill-batch-min N]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
-                   "       [--flash-attention] [--cuda-graphs N] [--recurrent-delta] [--mtp-k 0..3] [--profile-moe] [--profile-phases]\n"
+                   "       [--longest-output-first] (offline batches only)\n"
+                   "       [--flash-attention] [--cuda-graphs N] [--recurrent-delta] [--mtp-k 0..8] [--profile-moe] [--profile-phases]\n"
                    "       --cuda-graphs keeps up to N CUDA graphs of FlashAttention steps (default 256, 0 disables).\n"
                    "       --max-seqs defaults to 106 with --flash-attention, otherwise 80.\n"
                    "       --profile-moe defaults to 80 slots for its 80-row decode samples.\n";
@@ -123,6 +128,9 @@ static Options options(int argc, char** argv) {
     if (o.serve && (o.inspect || !o.input.empty() || !o.metrics.empty() || !o.dump.empty() ||
                     o.warmup || o.repeat != 1))
         throw std::runtime_error("--serve reads stdin and does not support offline diagnostics");
+
+    if (o.serve && o.longest_output_first)
+        throw std::runtime_error("--longest-output-first requires an offline batch");
 
     if (o.seqs == 0)
         o.seqs = o.flash_attention && !o.profile_moe ? 106 : 80;
@@ -188,7 +196,7 @@ struct KindStats {
 };
 static json run(Engine& engine, const Config& c, const Options& o, const std::vector<Request>& req,
                 bool emit, bool dump_logits) {
-    Scheduler scheduler(engine, o.rows, o.mtp_depth);
+    Scheduler scheduler(engine, o.rows, o.mtp_depth, o.prefill_batch_min);
     size_t next = 0, inputs = 0, outputs = 0, peak = engine.used_memory();
     int steps = 0, max_active = 0;
     std::vector<double> ttft, itl, decode80_ms;
@@ -207,9 +215,19 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
     auto start = Clock::now();
     auto elapsed = [&]() { return std::chrono::duration<double>(Clock::now() - start).count(); };
 
+    std::vector<size_t> order(req.size());
+    std::iota(order.begin(), order.end(), size_t(0));
+    if (o.longest_output_first) {
+        // With the whole queue available, start long generations first to reduce the
+        // low-occupancy tail. Preserve submission order for equal output budgets.
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return req[a].limit > req[b].limit; });
+    }
+
     while (next < req.size() || scheduler.running()) {
         while (next < req.size() && scheduler.free_slots()) {
-            const auto& r = req[next];
+            const size_t index = order[next];
+            const auto& r = req[index];
             if (!r.limit) {
                 result(r, {}, "length");
             } else {
@@ -218,7 +236,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
                 if (!scheduler.can_admit(r))
                     break;
 
-                scheduler.admit(r, int(next));
+                scheduler.admit(r, int(index));
             }
             ++next;
         }
@@ -483,6 +501,8 @@ int main(int argc, char** argv) {
                         {"kv_pages", engine.pages},
                         {"page_size", page_size},
                         {"max_batch_tokens", o.rows},
+                        {"prefill_batch_min", o.prefill_batch_min},
+                        {"longest_output_first", o.longest_output_first},
                         {"context", o.context},
                         {"requests", requests.size()},
                         {"moe_exact_tiles", o.exact_tiles},

@@ -32,7 +32,13 @@ def main():
                         help="CUDA graphs kept for FlashAttention steps (binary default 256, 0 disables)")
     parser.add_argument("--flash-attention", action="store_true",
                         help="run full attention with FlashAttention 2")
-    parser.add_argument("--mtp-k", type=int, choices=range(4), default=0,
+    parser.add_argument("--max-batch-tokens", type=int, default=2048,
+                        help="maximum rows in each scheduler step (default: 2048)")
+    parser.add_argument("--longest-output-first", action="store_true",
+                        help="schedule larger output budgets first within the offline batch")
+    parser.add_argument("--prefill-batch-min", type=int,
+                        help="coalesce small prefill batches for at most two decode steps")
+    parser.add_argument("--mtp-k", type=int, choices=range(9), default=0,
                         help="number of MTP draft tokens per verification round")
     parser.add_argument("--memory-fraction", type=float, default=0.94,
                         help="fraction of GPU memory available for the model, recurrent state and KV")
@@ -61,8 +67,13 @@ def main():
         if repeats is None:
             repeats = 1 if args.profile_moe or args.profile_phases else 3
         cmd = [args.binary, "--model", args.model, "--input", str(requests), "--metrics", str(metrics),
-               "--max-seqs", str(args.max_seqs), "--max-batch-tokens", "2048", "--max-context", "4096",
+               "--max-seqs", str(args.max_seqs), "--max-batch-tokens", str(args.max_batch_tokens),
+               "--max-context", "4096",
                "--temperature", "0.6", "--seed", "0", "--ignore-eos", "--warmup", "--repeat", str(repeats)]
+        if args.longest_output_first:
+            cmd.append("--longest-output-first")
+        if args.prefill_batch_min is not None:
+            cmd += ["--prefill-batch-min", str(args.prefill_batch_min)]
         if args.mtp_k:
             cmd += ["--mtp-k", str(args.mtp_k)]
         if args.cuda_graphs is not None:

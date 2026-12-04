@@ -161,11 +161,11 @@ struct Layer {
     Device<float> input_norm, post_norm, q_norm, k_norm, alog, bias, gated_norm_weight, state;
     Device<B> input_proj, output_proj, conv, history, kv;
     Device<B> router_shared, shared_down, expert_up, expert_down, conv_journal;
-    Device<float> state_journal;
+    Device<float> state_changes, state_factors;
 };
 
-int tile_bound(int rows, int top, int experts) {
-    return std::min(rows * top, ceildiv(rows * top, moe_tile_rows) + experts - 1);
+int tile_bound(int rows, int top, int experts, int tile_rows) {
+    return std::min(rows * top, ceildiv(rows * top, tile_rows) + experts - 1);
 }
 
 class Event {
@@ -312,7 +312,7 @@ struct Engine::Impl {
     cudaStream_t stream = engine_stream.handle;
     Blas blas{stream};
     GraphCache graphs;
-    int max_rows, max_seqs, page_stride, page_count, ff_pitch;
+    int max_rows, max_seqs, page_stride, page_count, ff_pitch, draft_depth;
     Device<B> embedding, head;
     Device<float> final_norm;
     std::vector<Layer> layers;
@@ -320,7 +320,6 @@ struct Engine::Impl {
     Device<B> mtp_fc, mtp_input, mtp_hidden, target_hidden;
     Device<float> mtp_enorm, mtp_hnorm, mtp_norm;
     Device<int> mtp_source;
-    Device<DraftCommit> commits;
     Device<Row> rows;
     Device<Segment> segments;
     Device<Sample> samples;
@@ -366,15 +365,17 @@ struct Engine::Impl {
          bool flash_attention, bool recurrent_delta, int mtp_depth, int graph_limit)
         : c(model.c), graphs(flash_attention ? graph_limit : 0), max_rows(max_tokens),
           max_seqs(std::min(seqs, max_tokens)), page_stride(ceildiv(limit, page_size)),
-          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), flash(flash_attention) {
+          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), draft_depth(mtp_depth),
+          flash(flash_attention) {
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
 
         if (gpu.major < 8)
             throw std::runtime_error("BF16 inference requires an Ampere or newer GPU (SM80+)");
 
-        const int max_tiles = tile_bound(max_rows, c.top, c.experts);
-        const size_t packed_rows = size_t(max_tiles) * moe_tile_rows;
+        const size_t packed_rows = std::max(
+            size_t(tile_bound(max_rows, c.top, c.experts, moe_tile_rows)) * moe_tile_rows,
+            size_t(tile_bound(max_rows, c.top, c.experts, moe_wide_tile_rows)) * moe_wide_tile_rows);
         int largest_proj = std::max({ff_pitch, c.channels() + c.vwidth() + 2 * c.value_heads,
                                      2 * (c.qwidth() + c.kvwidth())});
 
@@ -487,13 +488,12 @@ struct Engine::Impl {
             mtp_hidden.allocate(hidden_rows);
             target_hidden.allocate(hidden_rows);
             mtp_source.allocate(max_rows);
-            commits.allocate(max_seqs);
-            const size_t tentative = std::min(max_rows, max_seqs * mtp_depth);
+            const size_t tentative = size_t(max_seqs) * mtp_depth;
             for (size_t i = 0; i < layers.size(); ++i) {
                 if (!c.full[i]) {
                     layers[i].conv_journal.allocate(tentative * c.channels());
-                    layers[i].state_journal.allocate(tentative *
-                                                     (c.kwidth() + c.vwidth() + c.value_heads));
+                    layers[i].state_changes.allocate(tentative * c.vwidth());
+                    layers[i].state_factors.allocate(2 * tentative * (c.kwidth() + c.value_heads));
                 }
             }
         }
@@ -601,7 +601,7 @@ struct Engine::Impl {
         blas.linear(normed.p, l.input_proj.p, proj.p, n, c.hidden, pitch);
         convolution<verify><<<dim3(ceildiv(c.channels(), 128), ns), 128, 0, stream>>>(
             proj.p, l.conv.p, l.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
-            l.conv_journal.p);
+            l.conv_journal.p, draft_depth);
         delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p,
                                                     gates.p, c.key_heads, c.value_heads, c.dk,
                                                     c.vwidth(), c.channels(), pitch);
@@ -619,11 +619,13 @@ struct Engine::Impl {
             if (c.dk <= 128)
                 delta_scan<4, verify><<<grid, 128, 0, stream>>>(
                     delta_qk.p, work.p, gates.p, l.state.p, context.p, recurrent, c.key_heads,
-                    c.value_heads, c.dk, c.dv, c.channels(), l.state_journal.p);
+                    c.value_heads, c.dk, c.dv, c.channels(), l.state_changes.p,
+                    l.state_factors.p, draft_depth);
             else
                 delta_scan<8, verify><<<grid, 128, 0, stream>>>(
                     delta_qk.p, work.p, gates.p, l.state.p, context.p, recurrent, c.key_heads,
-                    c.value_heads, c.dk, c.dv, c.channels(), l.state_journal.p);
+                    c.value_heads, c.dk, c.dv, c.channels(), l.state_changes.p,
+                    l.state_factors.p, draft_depth);
         }
 
         gated_norm<<<dim3(n, c.value_heads), 256, 0, stream>>>(context.p, proj.p, l.gated_norm_weight.p,
@@ -855,28 +857,41 @@ struct Engine::Impl {
     void route_experts(Layer& l, int n) {
         blas.linear(normed.p, l.router_shared.p, proj.p, n, c.hidden, ff_pitch);
         CUDA(cudaMemsetAsync(counts.p, 0, c.experts * sizeof(int), stream));
-        route<<<n, 256, 0, stream>>>(proj.p, ff_pitch, c.experts, c.top, counts.p, expert.p, order.p,
-                          route_weights.p);
+        if (c.experts == 256 && c.top == 8)
+            route_256_top8<<<ceildiv(n, 4), 128, 0, stream>>>(proj.p, ff_pitch, n, counts.p,
+                                                            expert.p, order.p, route_weights.p);
+        else
+            route<<<n, 256, 0, stream>>>(proj.p, ff_pitch, c.experts, c.top, counts.p, expert.p,
+                                         order.p, route_weights.p);
     }
     // The grid covers the tile bound of `n` rows; the GEMMs read the routed tile count that
     // tile_offsets leaves in offsets[experts], so nothing here waits on the host.
-    void routed_experts(Layer& l, int n, ExpertEvents* events = nullptr) {
-        const int bound = tile_bound(n, c.top, c.experts);
+    template <int tile_rows>
+    void routed_experts_tiled(Layer& l, int n, ExpertEvents* events) {
+        const int bound = tile_bound(n, c.top, c.experts, tile_rows);
         auto mark = [&](int i) {
             if (events)
                 (*events)[i].record(stream);
         };
         mark(0);
-        tile_offsets<<<1, 1, 0, stream>>>(counts.p, offsets.p, c.experts);
+        tile_offsets<<<1, 1, 0, stream>>>(counts.p, offsets.p, c.experts, tile_rows);
         permute<<<n * c.top, 128, 0, stream>>>(normed.p, packed.p, expert.p, order.p, offsets.p,
-                                               c.top, c.hidden);
+                                               c.top, c.hidden, tile_rows);
         mark(1);
-        moe_gemm::Experts::up(packed.p, l.expert_up.p, activated.p, offsets.p, c.experts, bound,
+        moe_gemm::Experts::up<tile_rows>(packed.p, l.expert_up.p, activated.p, offsets.p, c.experts, bound,
                               c.hidden, c.intermediate, stream);
         mark(2);
-        moe_gemm::Experts::down(activated.p, l.expert_down.p, packed.p, offsets.p, c.experts, bound,
+        moe_gemm::Experts::down<tile_rows>(activated.p, l.expert_down.p, packed.p, offsets.p, c.experts, bound,
                                 c.hidden, c.intermediate, stream);
         mark(3);
+    }
+    void routed_experts(Layer& l, int n, ExpertEvents* events = nullptr) {
+        // Wider tiles reuse the weights across more tokens. Keep smaller tiles when the
+        // average routing load is low enough that padding would dominate the extra rows.
+        if (n * c.top >= 32 * c.experts)
+            routed_experts_tiled<moe_wide_tile_rows>(l, n, events);
+        else
+            routed_experts_tiled<moe_tile_rows>(l, n, events);
     }
     void finish_moe(Layer& l, int n) {
         swiglu<<<ceildiv(n * c.shared, 256), 256, 0, stream>>>(proj.p, shared_act.p, n, c.shared, ff_pitch,
@@ -1058,7 +1073,7 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
         e.plan_attention(b.rows);
 
     const size_t layer_count = e.layers.size();
-    const bool verify = b.draft_rows > 0;
+    const bool verify = b.draft_rows > 0 || b.replay_drafts;
 
     if (phases) {
         if (!e.phase_events)
@@ -1112,26 +1127,6 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
 
     CUDA(cudaGetLastError());
     return result;
-}
-
-void Engine::commit_drafts(const std::vector<DraftCommit>& accepted) {
-    if (accepted.empty())
-        return;
-    auto& e = *impl;
-    const auto& c = e.c;
-    e.commits.upload(accepted.data(), accepted.size());
-    for (auto& l : e.layers) {
-        if (!l.state.p)
-            continue;
-        mtp::commit_state<<<dim3(ceildiv(c.value_heads * c.dv * c.dk, 256), accepted.size()), 256,
-                            0, e.stream>>>(l.state.p, l.state_journal.p, e.commits.p, c.key_heads,
-                                           c.value_heads, c.dk, c.dv);
-        if (c.conv > 1)
-            mtp::commit_history<<<dim3(ceildiv(c.channels(), 256), accepted.size()), 256, 0,
-                                  e.stream>>>(l.history.p, l.conv_journal.p, e.commits.p,
-                                              c.channels(), c.conv - 1);
-    }
-    CUDA(cudaGetLastError());
 }
 
 std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
