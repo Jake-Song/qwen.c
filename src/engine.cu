@@ -893,12 +893,12 @@ struct Engine::Impl {
         else
             routed_experts_tiled<moe_tile_rows>(l, n, events);
     }
-    void finish_moe(Layer& l, int n) {
+    void finish_moe(Layer& l, int n, B* hidden) {
         swiglu<<<ceildiv(n * c.shared, 256), 256, 0, stream>>>(proj.p, shared_act.p, n, c.shared, ff_pitch,
                                                     c.experts);
         blas.linear(shared_act.p, l.shared_down.p, branch.p, n, c.shared, c.hidden);
         combine<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(
-            x.p, packed.p, order.p, route_weights.p, branch.p, proj.p, ff_pitch,
+            hidden, packed.p, order.p, route_weights.p, branch.p, proj.p, ff_pitch,
             c.experts + 2 * c.shared, c.top, c.hidden, n * c.hidden);
     }
     void profile_moe(Layer& l, int n, MoeLayerProfile& result) {
@@ -907,7 +907,7 @@ struct Engine::Impl {
         router_start.record(stream);
         route_experts(l, n);
         routed_experts(l, n, &expert_events);
-        finish_moe(l, n);
+        finish_moe(l, n, x.p);
         shared_end.record(stream);
         result.counts.resize(c.experts);
         CUDA(cudaMemcpy(result.counts.data(), counts.p, c.experts * sizeof(int),
@@ -993,7 +993,7 @@ void Engine::Impl::forward(int n, int ns, int outputs, bool verify, Event* marks
         else {
             route_experts(l, n);
             routed_experts(l, n);
-            finish_moe(l, n);
+            finish_moe(l, n, x.p);
         }
 
         if (marks)
@@ -1019,17 +1019,20 @@ void Engine::Impl::forward_draft(int n, int count, bool from_target) {
     blas.linear(mtp_input.p, mtp_fc.p, x.p, n, 2 * c.hidden, c.hidden);
     norm<<<n, 256, 0, stream>>>(x.p, l.input_norm.p, normed.p, c.hidden, c.eps);
     full_attention(l, n);
-    residual<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(x.p, branch.p, n * c.hidden);
-    norm<<<n, 256, 0, stream>>>(x.p, l.post_norm.p, normed.p, c.hidden, c.eps);
-    route_experts(l, n);
-    routed_experts(l, n);
-    finish_moe(l, n);
-    norm<<<n, 256, 0, stream>>>(x.p, mtp_norm.p, mtp_hidden.p, c.hidden, c.eps);
+    if (!count)
+        return;
 
-    if (count) {
-        mtp::gather<<<count, 256, 0, stream>>>(mtp_hidden.p, samples.p, normed.p, c.hidden);
-        sample_hidden(count);
-    }
+    // The attention projection consumed the draft input workspace. Reuse it
+    // for the rows selected to feed the MLP and sample another draft token.
+    B* selected = mtp_input.p;
+    mtp::selected_residual<<<count, 256, 0, stream>>>(x.p, branch.p, samples.p, selected, c.hidden);
+    norm<<<count, 256, 0, stream>>>(selected, l.post_norm.p, normed.p, c.hidden, c.eps);
+    route_experts(l, count);
+    routed_experts(l, count);
+    finish_moe(l, count, selected);
+    norm<<<count, 256, 0, stream>>>(selected, mtp_norm.p, normed.p, c.hidden, c.eps);
+    mtp::scatter<<<count, 256, 0, stream>>>(normed.p, samples.p, mtp_hidden.p, c.hidden);
+    sample_hidden(count);
 }
 
 // Every host value the launches of a planned FlashAttention step depend on besides the arguments

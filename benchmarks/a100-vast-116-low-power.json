@@ -1,0 +1,98 @@
+{
+  "qwen_output_tokens_per_second": 1466.3129366040373,
+  "qwen_mtp_k": 3,
+  "vllm": {
+    "k0": {
+      "k": 0,
+      "output_tokens_per_second": 1258.4407046118947,
+      "peak_running": 116,
+      "preemptions": 5,
+      "seconds": 106.45396283594891,
+      "kv_cache_capacity_tokens": 303689,
+      "steps": 1245
+    },
+    "k3": {
+      "k": 3,
+      "output_tokens_per_second": 815.8507077064422,
+      "peak_running": 22,
+      "preemptions": 5,
+      "seconds": 164.20406176592223,
+      "kv_cache_capacity_tokens": 76544,
+      "steps": 2107
+    },
+    "k0_repeat": {
+      "k": 0,
+      "output_tokens_per_second": 1217.3085804170018,
+      "peak_running": 116,
+      "preemptions": 5,
+      "seconds": 110.05097816209309,
+      "kv_cache_capacity_tokens": 303689,
+      "steps": 1245
+    }
+  },
+  "vllm_reference": "k0",
+  "target_output_tokens_per_second": 1635.9729159954632,
+  "improvement_percent": 16.518238104531967,
+  "target_met": false,
+  "date": "2026-12-04",
+  "instance": {
+    "id": 64018424,
+    "provider": "Vast.ai",
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "driver": "580.178.04"
+  },
+  "limits": {
+    "slots": 116,
+    "batch_tokens": 4096,
+    "context": 4096,
+    "memory_fraction": 0.99,
+    "order": "longest output first"
+  },
+  "model": {
+    "id": "Qwen/Qwen3.5-35B-A3B",
+    "revision": "59d61f3ce65a6d9863b86d2e96597125219dc754",
+    "precision": "BF16"
+  },
+  "workload": {
+    "requests": 256,
+    "input_tokens": 142827,
+    "output_tokens": 133966,
+    "sha256": "199c6f016a1bff739fe399ef430e2e67b723ccc922222a34259e5aaa10a10243"
+  },
+  "qwen_commit": "d22628a",
+  "qwen_trial_rates": [
+    1460.9192331178415,
+    1466.3129366040373,
+    1476.3807016324301
+  ],
+  "telemetry": {
+    "k0_repeat": {
+      "samples": 55,
+      "power_limit_w_min_median_max": [
+        160,
+        176,
+        198
+      ],
+      "sm_clock_mhz_median": 645
+    },
+    "k3": {
+      "samples": 82,
+      "power_limit_w_min_median_max": [
+        168,
+        172,
+        205
+      ],
+      "sm_clock_mhz_median": 660
+    },
+    "qwen_k3": {
+      "samples": 136,
+      "power_limit_w_min_median_max": [
+        147,
+        168,
+        199
+      ],
+      "sm_clock_mhz_median": 675
+    }
+  },
+  "raw_archive": "a100-vast-116-low-power-raw.tar.gz"
+}

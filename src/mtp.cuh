@@ -22,10 +22,20 @@ __global__ void inputs(const Row* rows, const int* source, const B* embeddings, 
         dest[i] = bf(f(x[i]) * scale * (1 + w[i]));
 }
 
-__global__ void gather(const B* hidden, const Sample* samples, B* selected, int width) {
-    int r = blockIdx.x;
+// Only the selected rows can feed another draft token. Other rows have already
+// filled their K/V entries and need no MLP continuation.
+__global__ void selected_residual(const B* state, const B* branch, const Sample* samples,
+                                  B* selected, int width) {
+    size_t src = size_t(samples[blockIdx.x].row) * width;
+    size_t dst = size_t(blockIdx.x) * width;
     for (int i = threadIdx.x; i < width; i += blockDim.x)
-        selected[size_t(r) * width + i] = hidden[size_t(samples[r].row) * width + i];
+        selected[dst + i] = bf(f(state[src + i]) + f(branch[src + i]));
 }
 
+__global__ void scatter(const B* selected, const Sample* samples, B* hidden, int width) {
+    size_t src = size_t(blockIdx.x) * width;
+    size_t dst = size_t(samples[blockIdx.x].row) * width;
+    for (int i = threadIdx.x; i < width; i += blockDim.x)
+        hidden[dst + i] = selected[src + i];
+}
 } // namespace mtp
