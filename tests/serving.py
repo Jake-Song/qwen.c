@@ -143,6 +143,17 @@ async def check_native(command):
         await send("stats", "active")
         stats = await until("stats", "active")
         assert stats["running"] == 2 and stats["free_slots"] == 0
+        # Every token event precedes the stats reply that counted it.
+        assert stats["output_tokens"] == sum(e["type"] == "token" for e in events)
+        assert stats["rows"]["prefill"] == 2 and stats["rows"]["decode"] > 0
+        assert sum(stats["steps"].values()) >= 3
+        # The test engine sleeps 12 ms per step.
+        assert sum(stats["engine_seconds"].values()) >= 0.012 * sum(stats["steps"].values())
+        assert min(stats["host_seconds"].values()) >= 0
+        mtp = stats["mtp"]
+        assert len(mtp["proposed_by_depth"]) == max(3, mtp["depth"])
+        assert (mtp["verification_rounds"] > 0) == (mtp["depth"] > 0)
+        assert (stats["rows"]["draft"] > 0) == (mtp["depth"] > 0)
 
         await submit("queued", [1], 8)
         await submit("overflow", [6], 5)
@@ -236,6 +247,17 @@ async def request(app, path, payload=None, on_chunk=None):
     return status, bytes(body)
 
 
+def load_benchmark():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "benchmark_serving", ROOT / "tools/benchmark_serving.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def sse_data(body):
     return [line[6:] for line in body.decode().splitlines() if line.startswith("data: ")]
 
@@ -309,7 +331,32 @@ async def check_http(command):
         assert "".join(choice["delta"].get("content") or "" for choice in choices) == "한"
         assert choices[-1]["finish_reason"] == "stop"
         _, metrics = await request(app, "/metrics")
-        assert "qwen_queue_wait_seconds_count 2.0" in metrics.decode().splitlines()
+        lines = metrics.decode().splitlines()
+        assert "qwen_queue_wait_seconds_count 2.0" in lines
+        assert "qwen_worker_output_tokens_total 8.0" in lines
+        assert "qwen_output_tokens_total 8.0" in lines
+        for prefix in (
+            'qwen_worker_steps_total{kind="prefill"}',
+            'qwen_worker_engine_seconds_total{kind="decode"}',
+            'qwen_worker_host_seconds_total{phase="output"}',
+            "process_cpu_seconds_total",
+            "qwen_api_event_loop_lag_seconds_count",
+        ):
+            assert any(line.startswith(prefix) for line in lines), prefix
+
+        # The benchmark's server summary attributes a request's steps and tokens.
+        bench = load_benchmark()
+        before = bench.parse_metrics(metrics.decode())
+        assert (await request(app, chat, prompt("short", 16)))[0] == 200
+        after = bench.parse_metrics((await request(app, "/metrics"))[1].decode())
+        server = bench.server_delta(before, after)
+        worker = server["worker"]
+        assert worker["output_tokens"] == 4 and worker["rows"]["prefill"] == 1
+        assert sum(worker["steps"].values()) == 4
+        assert worker["engine_ms_per_step"]["decode"] >= 12
+        assert 0 <= worker["host_fraction_of_busy"] < 1
+        assert server["api_process"]["cpu_seconds"] >= 0
+        assert server["histograms"]["qwen_api_event_loop_lag_seconds"]["count"] >= 0
         reserved = [app.state.worker.reserve() for _ in range(app.state.worker.max_pending)]
         try:
             assert (await request(app, chat, prompt("short", 1)))[0] == 429

@@ -193,6 +193,16 @@ python tools/benchmark_serving.py --model qwen35 \
   --metrics-url http://127.0.0.1:8000/metrics
 ```
 
+`--metrics-url`을 주면 결과의 `server.worker`에 워커가 바빴던 시간의 내역도 기록됩니다. 엔진 시간은 스텝 유형별 순방향 계산과 MTP 초안 생성 시간입니다. 호스트 시간은 그 밖의 서빙 루프 시간이며 배치 구성과 입장(`schedule`), API로 토큰 이벤트를 쓰는 시간(`output`, 파이프가 가득 찼을 때의 대기 포함), API 명령 처리(`input`)로 나뉩니다. 같은 결과에는 MTP 깊이별 채택률과 스텝당 디코드 요청 수가 들어갑니다. `server.api_process`에는 API 프로세스의 CPU 사용률과 출력 토큰당 CPU 시간이 들어갑니다. 원본 카운터는 `/metrics`의 `qwen_worker_*`, `process_cpu_seconds_total`, `qwen_api_event_loop_lag_seconds`입니다.
+
+`tools/serving_sweep.py`는 서버를 직접 띄운 뒤 워밍업하고 전송률별 측정을 차례로 실행합니다. 측정 중에는 약 1초 간격으로 스케줄러 게이지와 GPU 사용률을 기록합니다. `--` 뒤의 옵션은 네이티브 워커에 전달합니다. 결과는 매 전송률이 끝날 때마다 다시 저장되고, 서버 로그는 결과 파일 옆의 `.server.log`에 남습니다.
+
+```sh
+python tools/serving_sweep.py --model model --output /tmp/serving-tuned.json -- \
+  --flash-attention --mtp-k 3 --max-seqs 116 --max-batch-tokens 4096 \
+  --memory-fraction 0.99 --cuda-graphs 64 --prefill-batch-min 1536 --max-waiting 128
+```
+
 Vast.ai A100 PCIe 80GB 한 장에서 Qwen3.5-35B-A3B BF16을 80슬롯, 대기열 128개, 스텝당 2,048토큰으로 실행했습니다. 입력 토큰 중앙값은 짧은 요청 133개, 긴 요청 2,714개였고 출력 상한은 각각 64개와 256개였습니다. 워밍업 후 HTTP 루프백으로 각 부하를 한 번씩 측정했습니다. 클라이언트 동시성 상한은 각 구간의 전송 건수와 같습니다. [결과 JSON](benchmarks/a100-serving-mixed.json) · [실행 로그](benchmarks/a100-serving-mixed.log) · [워크로드](benchmarks/serving-mixed.jsonl)
 
 | 전송률(요청/초) | 완료/전송 | 짧은 요청 첫 텍스트 p95 | 긴 요청 첫 텍스트 p95 | 네이티브 대기 p95 상한 | 서버 토큰 간격 p95 상한 | HTTP 429 |

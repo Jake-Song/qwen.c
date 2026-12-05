@@ -1,5 +1,6 @@
 #include "scheduler.hpp"
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <deque>
@@ -19,8 +20,24 @@ void finish(const json& id, const char* reason) {
     emit({{"type", "finish"}, {"id", id}, {"reason", reason}});
 }
 
+using Clock = std::chrono::steady_clock;
+double seconds(Clock::time_point start, Clock::time_point end) {
+    return std::chrono::duration<double>(end - start).count();
+}
+
+// Cumulative counters for the stats reply. Engine time covers the forward step and MTP drafts.
+// Host time is the rest of a busy serving loop, while the GPU waits for the next step.
+struct Counters {
+    static constexpr std::array<const char*, 3> kinds = {"decode", "mixed", "prefill"};
+    std::array<long long, kinds.size()> steps{};
+    std::array<double, kinds.size()> engine_seconds{};
+    long long decode_rows = 0, draft_rows = 0, prefill_rows = 0, output_tokens = 0;
+    // Choosing the batch and admitting waiting requests; writing token events to the API,
+    // including time blocked on a full pipe; reading and handling API commands.
+    double schedule_seconds = 0, output_seconds = 0, input_seconds = 0;
+};
+
 class Worker {
-    using Clock = std::chrono::steady_clock;
     struct Waiting {
         Request request;
         Clock::time_point queued_at;
@@ -31,6 +48,44 @@ class Worker {
     const Options& options;
     Scheduler scheduler;
     std::deque<Waiting> waiting;
+    Counters counters;
+
+    json stats(const json& id) const {
+        const GraphStats graphs = engine.graph_stats();
+        json steps = json::object(), engine_seconds = json::object();
+        for (size_t i = 0; i < Counters::kinds.size(); ++i) {
+            steps[Counters::kinds[i]] = counters.steps[i];
+            engine_seconds[Counters::kinds[i]] = counters.engine_seconds[i];
+        }
+        return {{"type", "stats"},
+                {"id", id},
+                {"waiting", waiting.size()},
+                {"running", scheduler.running()},
+                {"free_pages", scheduler.free_pages()},
+                {"free_slots", scheduler.free_slots()},
+                {"steps", std::move(steps)},
+                {"engine_seconds", std::move(engine_seconds)},
+                {"rows",
+                 {{"decode", counters.decode_rows - counters.draft_rows},
+                  {"draft", counters.draft_rows},
+                  {"prefill", counters.prefill_rows}}},
+                {"output_tokens", counters.output_tokens},
+                {"host_seconds",
+                 {{"schedule", counters.schedule_seconds},
+                  {"output", counters.output_seconds},
+                  {"input", counters.input_seconds}}},
+                {"mtp",
+                 {{"depth", options.mtp_depth},
+                  {"verification_rounds", scheduler.verification_rounds},
+                  {"proposed_by_depth", scheduler.proposed},
+                  {"eligible_by_depth", scheduler.eligible},
+                  {"accepted_by_depth", scheduler.accepted}}},
+                {"cuda_graphs",
+                 {{"captures", graphs.captures},
+                  {"replays", graphs.replays},
+                  {"direct", graphs.direct},
+                  {"cached", graphs.cached}}}};
+    }
 
     void admit_waiting() {
         while (!waiting.empty() && scheduler.can_admit(waiting.front().request)) {
@@ -51,6 +106,7 @@ public:
         : engine(engine), config(config), options(options),
           scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min) {}
     bool idle() const { return scheduler.running() == 0; }
+    void add_input_time(double seconds) { counters.input_seconds += seconds; }
 
     void command(const std::string& line) {
         if (line.find_first_not_of(" \t\r") == std::string::npos)
@@ -68,12 +124,7 @@ public:
 
             const auto op = command.at("op").get<std::string>();
             if (op == "stats") {
-                emit({{"type", "stats"},
-                      {"id", id},
-                      {"waiting", waiting.size()},
-                      {"running", scheduler.running()},
-                      {"free_pages", scheduler.free_pages()},
-                      {"free_slots", scheduler.free_slots()}});
+                emit(stats(id));
                 return;
             }
 
@@ -119,9 +170,24 @@ public:
     }
 
     void step() {
+        auto start = Clock::now();
         auto step = scheduler.next_batch();
-        auto tokens = engine.step(step.batch, nullptr);
+        const Batch& b = step.batch;
+        const int prefill_rows = int(b.rows.size()) - b.decode_rows;
+        const size_t kind = !prefill_rows ? 0 : b.decode_rows ? 1 : 2;
+        ++counters.steps[kind];
+        counters.decode_rows += b.decode_rows;
+        counters.draft_rows += b.draft_rows;
+        counters.prefill_rows += prefill_rows;
+        auto engine_start = Clock::now();
+        counters.schedule_seconds += seconds(start, engine_start);
+
+        auto tokens = engine.step(b, nullptr);
         scheduler.finish_mtp(step, tokens, nullptr, config, options.ignore_eos);
+        auto output_start = Clock::now();
+        counters.engine_seconds[kind] += seconds(engine_start, output_start);
+
+        counters.output_tokens += tokens.size();
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto it = step.sampled[i];
             it->generated.push_back(tokens[i]);
@@ -132,7 +198,13 @@ public:
                 scheduler.release(it);
             }
         }
+        auto admit_start = Clock::now();
         admit_waiting();
+        auto flush_start = Clock::now();
+        std::cout.flush();
+        counters.output_seconds +=
+            seconds(output_start, admit_start) + seconds(flush_start, Clock::now());
+        counters.schedule_seconds += seconds(admit_start, flush_start);
     }
 };
 
@@ -204,12 +276,15 @@ void serve(Engine& engine, const Config& config, const Options& options) {
     std::cout.flush();
     while (!input.eof || !worker.idle()) {
         if (!input.eof) {
+            // An idle worker blocks in poll until a command arrives; only busy reads delay a step.
+            const bool busy = !worker.idle();
+            auto start = Clock::now();
             input.receive(worker);
             std::cout.flush();
+            if (busy)
+                worker.add_input_time(seconds(start, Clock::now()));
         }
-        if (!worker.idle()) {
+        if (!worker.idle())
             worker.step();
-            std::cout.flush();
-        }
     }
 }

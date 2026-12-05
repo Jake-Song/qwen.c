@@ -1,4 +1,5 @@
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, ProcessCollector
+from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 
 LATENCY_BUCKETS = (
     0.0001,
@@ -38,9 +39,98 @@ LATENCY_BUCKETS = (
 )
 
 
+class WorkerCollector:
+    """Expose the cumulative counters of the latest worker stats reply."""
+
+    def __init__(self):
+        self.stats = None
+
+    def collect(self):
+        stats = self.stats
+        if stats is None:
+            return
+
+        def counter(name, documentation, label, values):
+            family = CounterMetricFamily(name, documentation, labels=[label] if label else [])
+            for key, value in values.items():
+                family.add_metric([key] if label else [], value)
+            return family
+
+        yield counter(
+            "qwen_worker_steps",
+            "Engine steps by batch kind: decode rows only, decode plus prompt rows, prompt only.",
+            "kind",
+            stats["steps"],
+        )
+        yield counter(
+            "qwen_worker_engine_seconds",
+            "Host wall time inside the engine step and MTP drafts, by batch kind.",
+            "kind",
+            stats["engine_seconds"],
+        )
+        yield counter(
+            "qwen_worker_host_seconds",
+            "Busy serving-loop time outside the engine: batch choice and admission, token "
+            "event writes including a full pipe, and command handling.",
+            "phase",
+            stats["host_seconds"],
+        )
+        yield counter(
+            "qwen_worker_rows",
+            "Rows processed by the engine: decode anchors, MTP draft verification and prompt.",
+            "kind",
+            stats["rows"],
+        )
+        yield counter(
+            "qwen_worker_output_tokens",
+            "Tokens emitted by the worker.",
+            None,
+            {"": stats["output_tokens"]},
+        )
+        mtp = stats["mtp"]
+        yield counter(
+            "qwen_worker_mtp_verifications",
+            "Decode segments that verified MTP drafts.",
+            None,
+            {"": mtp["verification_rounds"]},
+        )
+        for outcome in ("proposed", "eligible", "accepted"):
+            values = mtp[f"{outcome}_by_depth"][: mtp["depth"]]
+            yield counter(
+                f"qwen_worker_mtp_{outcome}",
+                f"MTP draft tokens {outcome} at each draft depth.",
+                "depth",
+                {str(depth): value for depth, value in enumerate(values)},
+            )
+        graphs = stats["cuda_graphs"]
+        yield counter(
+            "qwen_worker_graph_launches",
+            "Steps and drafts by launch mode: captured into, replayed from or without a CUDA graph.",
+            "mode",
+            {
+                "capture": graphs["captures"],
+                "replay": graphs["replays"],
+                "direct": graphs["direct"],
+            },
+        )
+        cached = GaugeMetricFamily("qwen_worker_graphs_cached", "CUDA graphs held by the worker.")
+        cached.add_metric([], graphs["cached"])
+        yield cached
+
+
 class Metrics:
     def __init__(self):
         self.registry = CollectorRegistry()
+        # CPU time and memory of the API process (Linux /proc).
+        ProcessCollector(registry=self.registry)
+        self.worker = WorkerCollector()
+        self.registry.register(self.worker)
+        self.loop_lag = Histogram(
+            "qwen_api_event_loop_lag_seconds",
+            "Delay of a periodic API event loop wakeup beyond its scheduled time.",
+            buckets=LATENCY_BUCKETS,
+            registry=self.registry,
+        )
         self.output_tokens = Counter(
             "qwen_output_tokens", "Sampled tokens received from the worker.", registry=self.registry
         )

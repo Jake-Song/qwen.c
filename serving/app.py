@@ -213,6 +213,15 @@ class Completion(Response):
         yield "data: [DONE]\n\n"
 
 
+async def watch_loop_lag(histogram, interval=0.05):
+    """Token dispatch, detokenization and SSE writes share this loop; lag shows saturation."""
+    loop = asyncio.get_running_loop()
+    while True:
+        expected = loop.time() + interval
+        await asyncio.sleep(interval)
+        histogram.observe(max(0.0, loop.time() - expected))
+
+
 def create_app(model_name, worker_command, tokenizer_factory, *, max_pending=256, stream_buffer=64):
     metrics = Metrics()
     worker = Worker(worker_command, max_pending, stream_buffer, metrics)
@@ -222,10 +231,12 @@ def create_app(model_name, worker_command, tokenizer_factory, *, max_pending=256
         app.state.tokenizer = tokenizer_factory()
         if getattr(app.state.tokenizer, "backend_tokenizer", None) is None:
             raise RuntimeError("a fast tokenizer is required for incremental text decoding")
+        lag = asyncio.create_task(watch_loop_lag(metrics.loop_lag))
         try:
             await worker.start()
             yield
         finally:
+            lag.cancel()
             await worker.close()
 
     app = FastAPI(lifespan=lifespan)
@@ -250,8 +261,10 @@ def create_app(model_name, worker_command, tokenizer_factory, *, max_pending=256
                 stats = await worker.stats()
             except ServiceError as error:
                 return error_response(error)
+            metrics.worker.stats = stats
         else:
             stats = dict.fromkeys(metrics.gauges, 0)
+            # Keep the last counters of a failed worker; a restart would reset them.
         for key, gauge in metrics.gauges.items():
             gauge.set(stats[key])
         return Response(
