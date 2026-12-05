@@ -377,7 +377,10 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
     record["cuda_graphs"] = {{"captures", graphs.captures - graphs_before.captures},
                              {"replays", graphs.replays - graphs_before.replays},
                              {"direct", graphs.direct - graphs_before.direct},
-                             {"cached", graphs.cached}};
+                             {"cached", graphs.cached},
+                             {"evictions", graphs.evictions - graphs_before.evictions},
+                             {"capture_seconds",
+                              graphs.capture_seconds - graphs_before.capture_seconds}};
     if (o.mtp_depth) {
         record["mtp"] = {{"verification_rounds", scheduler.verification_rounds},
                          {"proposed_by_depth", scheduler.proposed},

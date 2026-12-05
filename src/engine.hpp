@@ -46,6 +46,10 @@ struct StepPhases {
 // directly; and the graphs held.
 struct GraphStats {
     size_t captures = 0, replays = 0, direct = 0, cached = 0;
+    // Graphs dropped to make room, and host time capturing and instantiating graphs, during which
+    // the GPU has no work from the step being captured.
+    size_t evictions = 0;
+    double capture_seconds = 0;
 };
 
 class Engine {

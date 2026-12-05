@@ -113,6 +113,18 @@ class WorkerCollector:
                 "direct": graphs["direct"],
             },
         )
+        yield counter(
+            "qwen_worker_graph_evictions",
+            "CUDA graphs dropped to make room in the cache.",
+            None,
+            {"": graphs["evictions"]},
+        )
+        yield counter(
+            "qwen_worker_graph_capture_seconds",
+            "Host time capturing and instantiating CUDA graphs.",
+            None,
+            {"": graphs["capture_seconds"]},
+        )
         cached = GaugeMetricFamily("qwen_worker_graphs_cached", "CUDA graphs held by the worker.")
         cached.add_metric([], graphs["cached"])
         yield cached

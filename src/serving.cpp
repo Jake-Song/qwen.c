@@ -84,7 +84,9 @@ class Worker {
                  {{"captures", graphs.captures},
                   {"replays", graphs.replays},
                   {"direct", graphs.direct},
-                  {"cached", graphs.cached}}}};
+                  {"cached", graphs.cached},
+                  {"evictions", graphs.evictions},
+                  {"capture_seconds", graphs.capture_seconds}}}};
     }
 
     void admit_waiting() {

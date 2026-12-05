@@ -136,6 +136,8 @@ COUNTERS = (
     "qwen_worker_mtp_eligible",
     "qwen_worker_mtp_accepted",
     "qwen_worker_graph_launches",
+    "qwen_worker_graph_evictions",
+    "qwen_worker_graph_capture_seconds",
     "process_cpu_seconds",
 )
 GAUGES = (
@@ -216,6 +218,15 @@ def worker_summary(counters, window):
     graphs = counters.get("qwen_worker_graph_launches")
     if graphs:
         summary["graph_launches"] = graphs
+        launches = sum(graphs.values())
+        capture = counters.get("qwen_worker_graph_capture_seconds", {}).get("", 0)
+        summary["graphs"] = {
+            "replay_fraction": ratio(graphs.get("replay", 0), launches),
+            "evictions": counters.get("qwen_worker_graph_evictions", {}).get(""),
+            "capture_seconds": round(capture, 3),
+            "capture_ms_each": ratio(capture * 1000, graphs.get("capture", 0), 3),
+            "capture_fraction_of_busy": ratio(capture, busy),
+        }
     return summary
 
 

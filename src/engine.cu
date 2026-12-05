@@ -211,7 +211,8 @@ class GraphCache {
     size_t limit;
 
 public:
-    size_t captures = 0, replays = 0, direct = 0;
+    size_t captures = 0, replays = 0, direct = 0, evictions = 0;
+    double capture_seconds = 0;
     explicit GraphCache(size_t limit) : limit(limit) {}
     ~GraphCache() {
         for (auto& entry : ready)
@@ -241,6 +242,7 @@ public:
                 return;
             }
 
+            const auto capture_start = std::chrono::steady_clock::now();
             cudaGraph_t graph = nullptr;
             CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
 
@@ -258,6 +260,9 @@ public:
             const cudaError_t made = cudaGraphInstantiate(&exec, graph, 0);
             cudaGraphDestroy(graph);
             CUDA(made);
+            capture_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                             capture_start)
+                                   .count();
 
             if (ready.size() >= limit) {
                 auto oldest = std::min_element(ready.begin(), ready.end(), [](auto& a, auto& b) {
@@ -265,6 +270,7 @@ public:
                 });
                 cudaGraphExecDestroy(oldest->second.exec);
                 ready.erase(oldest);
+                ++evictions;
             }
 
             it = ready.emplace(key, Entry{exec, 0}).first;
@@ -937,7 +943,7 @@ size_t Engine::used_memory() const {
 }
 GraphStats Engine::graph_stats() const {
     const auto& g = impl->graphs;
-    return {g.captures, g.replays, g.direct, g.size()};
+    return {g.captures, g.replays, g.direct, g.size(), g.evictions, g.capture_seconds};
 }
 void Engine::map_pages(int slot, const std::vector<int>& pages) {
     auto& e = *impl;

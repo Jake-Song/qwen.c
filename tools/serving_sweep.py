@@ -24,7 +24,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import benchmark_serving as bench  # noqa: E402
+import benchmark_serving as bench
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RATES = "1:100,2:100,4:100,8:100,16:320,32:320,64:640"
