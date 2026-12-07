@@ -1,0 +1,694 @@
+{
+  "date": "2026-12-07",
+  "instance": {
+    "provider": "Vast.ai",
+    "id": 64514591,
+    "hourly_rate_usd": 1.295,
+    "hardware": "NVIDIA A100-SXM4-80GB, 81920 MiB, 610.57.04, 500.00 W, 500.00 W"
+  },
+  "qwen_commit": "9a80c88ac94c955c6a4c3dd4a1ceac4f6c9b0aa3",
+  "qwen_binary_sha256": "f4c0ccb61640a93b5fd272d727d9a82345ed4b9d8faa1b26660c53e8529e74d9",
+  "model": {
+    "id": "Qwen/Qwen3.5-35B-A3B",
+    "revision": "59d61f3ce65a6d9863b86d2e96597125219dc754",
+    "precision": "BF16 weights, FP32 recurrent state"
+  },
+  "workload": {
+    "requests": 256,
+    "sha256": "199c6f016a1bff739fe399ef430e2e67b723ccc922222a34259e5aaa10a10243",
+    "input_tokens": 142827,
+    "output_tokens": 133966,
+    "temperature": 0.6,
+    "ignore_eos": true,
+    "seed": 0
+  },
+  "limits": {
+    "slots": [
+      106,
+      116
+    ],
+    "max_batch_tokens": 4096,
+    "max_context": 4096,
+    "gpu_memory_fraction": 0.99,
+    "request_order": "longest output first",
+    "mtp_k": [
+      0,
+      3
+    ],
+    "full_workload_warmups_per_case": 1,
+    "timed_trials_per_case": 3
+  },
+  "measurement_notes": [
+    "Each case includes a short warmup plus one complete workload warmup.",
+    "The first qwen.c trial is the full-workload warmup and is excluded from the summary.",
+    "TTFT is relative to batch start. ITL includes same-emission zero intervals.",
+    "Latency percentiles shown in summaries are medians of per-trial percentiles.",
+    "qwen.c timing includes output JSON serialization; vLLM writes token IDs after measurement.",
+    "Both engines use identical input IDs and output lengths with engine-specific sampling."
+  ],
+  "raw_archive": "a100-vast-offline-106-116-mtp-raw.tar.gz",
+  "raw_archive_sha256": "dafb541bbaa749b05c19c92bbf9bce31fcc3994cf656510c22c9d25f9134c537",
+  "complete": true,
+  "results": [
+    {
+      "engine": "qwen.c",
+      "slots": 106,
+      "k": 0,
+      "status": "measured",
+      "kv_pages": 20964,
+      "cuda_graph_cap": 64,
+      "flash_attention": true,
+      "prefill_batch_min": 1536,
+      "output_tokens_per_second": 1760.7216630122464,
+      "output_tokens_per_second_range": [
+        1760.0195001994161,
+        1761.921574301957
+      ],
+      "peak_running": [
+        106,
+        106,
+        106
+      ],
+      "preemptions": null,
+      "ttft_ms": {
+        "p50": 38754.855450999996,
+        "p95": 69349.09009475
+      },
+      "inter_token_ms": {
+        "p50": 50.323541000000915,
+        "p95": 104.68905399999784
+      },
+      "warmup_output_tokens_per_second": 1761.6698271670484,
+      "trials": [
+        {
+          "seconds": 76.034031227,
+          "output_tokens_per_second": 1761.921574301957,
+          "ttft_ms": {
+            "p50": 38754.855450999996,
+            "p95": 69349.09009475
+          },
+          "inter_token_ms": {
+            "p50": 50.31514299999884,
+            "p95": 104.61566600000083
+          }
+        },
+        {
+          "seconds": 76.116202113,
+          "output_tokens_per_second": 1760.0195001994161,
+          "ttft_ms": {
+            "p50": 38757.664108,
+            "p95": 69361.76918525001
+          },
+          "inter_token_ms": {
+            "p50": 50.336419000004184,
+            "p95": 104.68905399999784
+          }
+        },
+        {
+          "seconds": 76.085847533,
+          "output_tokens_per_second": 1760.7216630122464,
+          "ttft_ms": {
+            "p50": 38734.694769999995,
+            "p95": 69336.30870625
+          },
+          "inter_token_ms": {
+            "p50": 50.323541000000915,
+            "p95": 104.75309600000315
+          }
+        }
+      ]
+    },
+    {
+      "engine": "vLLM",
+      "slots": 106,
+      "k": 0,
+      "status": "measured",
+      "kv_cache_capacity_tokens": 306029,
+      "compilation_mode": "VLLM_COMPILE",
+      "cuda_graph_mode": "FULL_AND_PIECEWISE",
+      "packages": {
+        "vllm": "0.34.0",
+        "torch": "2.14.0",
+        "triton": "3.8.0",
+        "transformers": "5.22.2"
+      },
+      "output_tokens_per_second": 2046.8522368506603,
+      "output_tokens_per_second_range": [
+        2021.489162546042,
+        2051.5017967688673
+      ],
+      "peak_running": [
+        106,
+        106,
+        106
+      ],
+      "preemptions": [
+        0,
+        0,
+        0
+      ],
+      "ttft_ms": {
+        "p50": 33298.86063595768,
+        "p95": 60096.400602022186
+      },
+      "inter_token_ms": {
+        "p50": 45.02708092331886,
+        "p95": 81.13629801664501
+      },
+      "warmup_output_tokens_per_second": 2025.363162495923,
+      "trials": [
+        {
+          "seconds": 65.44976603006944,
+          "output_tokens_per_second": 2046.8522368506603,
+          "ttft_ms": {
+            "p50": 33177.924831048585,
+            "p95": 60096.400602022186
+          },
+          "inter_token_ms": {
+            "p50": 45.02708092331886,
+            "p95": 80.76001203153282
+          }
+        },
+        {
+          "seconds": 65.30142952397,
+          "output_tokens_per_second": 2051.5017967688673,
+          "ttft_ms": {
+            "p50": 33298.86063595768,
+            "p95": 59786.45458354731
+          },
+          "inter_token_ms": {
+            "p50": 44.770748005248606,
+            "p95": 81.13629801664501
+          }
+        },
+        {
+          "seconds": 66.27094643004239,
+          "output_tokens_per_second": 2021.489162546042,
+          "ttft_ms": {
+            "p50": 33838.52069149725,
+            "p95": 60797.24098497536
+          },
+          "inter_token_ms": {
+            "p50": 45.59444508049637,
+            "p95": 82.26611698046327
+          }
+        }
+      ]
+    },
+    {
+      "engine": "qwen.c",
+      "slots": 106,
+      "k": 3,
+      "status": "measured",
+      "kv_pages": 12172,
+      "cuda_graph_cap": 64,
+      "flash_attention": true,
+      "prefill_batch_min": 1536,
+      "output_tokens_per_second": 2598.0160883113012,
+      "output_tokens_per_second_range": [
+        2597.905101235597,
+        2599.552489528534
+      ],
+      "peak_running": [
+        106,
+        106,
+        106
+      ],
+      "preemptions": null,
+      "ttft_ms": {
+        "p50": 26346.032621,
+        "p95": 46575.802849
+      },
+      "inter_token_ms": {
+        "p50": 0.0,
+        "p95": 124.85562199999833
+      },
+      "warmup_output_tokens_per_second": 2601.1303801955187,
+      "trials": [
+        {
+          "seconds": 51.534254661,
+          "output_tokens_per_second": 2599.552489528534,
+          "ttft_ms": {
+            "p50": 26313.845231,
+            "p95": 46532.279202
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 124.83201300000246
+          }
+        },
+        {
+          "seconds": 51.566933656,
+          "output_tokens_per_second": 2597.905101235597,
+          "ttft_ms": {
+            "p50": 26353.715631,
+            "p95": 46583.318989
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 124.85562199999833
+          }
+        },
+        {
+          "seconds": 51.56473072,
+          "output_tokens_per_second": 2598.0160883113012,
+          "ttft_ms": {
+            "p50": 26346.032621,
+            "p95": 46575.802849
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 124.8675009999971
+          }
+        }
+      ]
+    },
+    {
+      "engine": "vLLM",
+      "slots": 106,
+      "k": 3,
+      "status": "measured",
+      "kv_cache_capacity_tokens": 77312,
+      "compilation_mode": "VLLM_COMPILE",
+      "cuda_graph_mode": "FULL_AND_PIECEWISE",
+      "packages": {
+        "vllm": "0.34.0",
+        "torch": "2.14.0",
+        "triton": "3.8.0",
+        "transformers": "5.22.2"
+      },
+      "output_tokens_per_second": 1377.8853111822395,
+      "output_tokens_per_second_range": [
+        1368.0749016577463,
+        1381.2533173804122
+      ],
+      "peak_running": [
+        23,
+        23,
+        23
+      ],
+      "preemptions": [
+        7,
+        14,
+        14
+      ],
+      "ttft_ms": {
+        "p50": 64660.54475144483,
+        "p95": 94357.46248470969
+      },
+      "inter_token_ms": {
+        "p50": 0.0,
+        "p95": 47.26032295729965
+      },
+      "warmup_output_tokens_per_second": 1381.4666592413653,
+      "trials": [
+        {
+          "seconds": 97.92300102696754,
+          "output_tokens_per_second": 1368.0749016577463,
+          "ttft_ms": {
+            "p50": 65648.01436598646,
+            "p95": 95170.62912127585
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 46.26033885288019
+          }
+        },
+        {
+          "seconds": 96.98872633592691,
+          "output_tokens_per_second": 1381.2533173804122,
+          "ttft_ms": {
+            "p50": 64375.12947898358,
+            "p95": 93770.72812593542
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 47.5425390759483
+          }
+        },
+        {
+          "seconds": 97.22579877497628,
+          "output_tokens_per_second": 1377.8853111822395,
+          "ttft_ms": {
+            "p50": 64660.54475144483,
+            "p95": 94357.46248470969
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 47.26032295729965
+          }
+        }
+      ]
+    },
+    {
+      "engine": "qwen.c",
+      "slots": 116,
+      "k": 0,
+      "status": "measured",
+      "kv_pages": 18984,
+      "cuda_graph_cap": 64,
+      "flash_attention": true,
+      "prefill_batch_min": 1536,
+      "output_tokens_per_second": 1844.898577897896,
+      "output_tokens_per_second_range": [
+        1842.2148569616172,
+        1847.8118569707956
+      ],
+      "peak_running": [
+        116,
+        116,
+        116
+      ],
+      "preemptions": null,
+      "ttft_ms": {
+        "p50": 35926.756074,
+        "p95": 67185.42750800001
+      },
+      "inter_token_ms": {
+        "p50": 52.601045999999485,
+        "p95": 110.73496199999511
+      },
+      "warmup_output_tokens_per_second": 1843.3942446776841,
+      "trials": [
+        {
+          "seconds": 72.614289807,
+          "output_tokens_per_second": 1844.898577897896,
+          "ttft_ms": {
+            "p50": 35922.8356385,
+            "p95": 67175.979761
+          },
+          "inter_token_ms": {
+            "p50": 52.60077999999879,
+            "p95": 110.64846899999736
+          }
+        },
+        {
+          "seconds": 72.499805375,
+          "output_tokens_per_second": 1847.8118569707956,
+          "ttft_ms": {
+            "p50": 35926.756074,
+            "p95": 67185.42750800001
+          },
+          "inter_token_ms": {
+            "p50": 52.601045999999485,
+            "p95": 110.73496199999511
+          }
+        },
+        {
+          "seconds": 72.720073608,
+          "output_tokens_per_second": 1842.2148569616172,
+          "ttft_ms": {
+            "p50": 36121.1833105,
+            "p95": 67400.172484
+          },
+          "inter_token_ms": {
+            "p50": 52.62873299999882,
+            "p95": 112.66287800000185
+          }
+        }
+      ]
+    },
+    {
+      "engine": "vLLM",
+      "slots": 116,
+      "k": 0,
+      "status": "measured",
+      "kv_cache_capacity_tokens": 305444,
+      "compilation_mode": "VLLM_COMPILE",
+      "cuda_graph_mode": "FULL_AND_PIECEWISE",
+      "packages": {
+        "vllm": "0.34.0",
+        "torch": "2.14.0",
+        "triton": "3.8.0",
+        "transformers": "5.22.2"
+      },
+      "output_tokens_per_second": 2137.1959052083544,
+      "output_tokens_per_second_range": [
+        2134.4518793931734,
+        2139.9724060949156
+      ],
+      "peak_running": [
+        116,
+        116,
+        116
+      ],
+      "preemptions": [
+        5,
+        6,
+        6
+      ],
+      "ttft_ms": {
+        "p50": 31186.286785057746,
+        "p95": 57999.978965031914
+      },
+      "inter_token_ms": {
+        "p50": 46.91854293923825,
+        "p95": 87.73100201506168
+      },
+      "warmup_output_tokens_per_second": 2143.3809778248083,
+      "trials": [
+        {
+          "seconds": 62.7636543570552,
+          "output_tokens_per_second": 2134.4518793931734,
+          "ttft_ms": {
+            "p50": 31263.63219053019,
+            "p95": 58352.148701495025
+          },
+          "inter_token_ms": {
+            "p50": 46.91854293923825,
+            "p95": 87.73100201506168
+          }
+        },
+        {
+          "seconds": 62.6830697520636,
+          "output_tokens_per_second": 2137.1959052083544,
+          "ttft_ms": {
+            "p50": 31171.709780057427,
+            "p95": 57999.978965031914
+          },
+          "inter_token_ms": {
+            "p50": 46.951637021265924,
+            "p95": 89.696348994039
+          }
+        },
+        {
+          "seconds": 62.60174178809393,
+          "output_tokens_per_second": 2139.9724060949156,
+          "ttft_ms": {
+            "p50": 31186.286785057746,
+            "p95": 57914.838274009526
+          },
+          "inter_token_ms": {
+            "p50": 46.8938130652532,
+            "p95": 84.75152298342437
+          }
+        }
+      ]
+    },
+    {
+      "engine": "qwen.c",
+      "slots": 116,
+      "k": 3,
+      "status": "measured",
+      "kv_pages": 10336,
+      "cuda_graph_cap": 64,
+      "flash_attention": true,
+      "prefill_batch_min": 1536,
+      "output_tokens_per_second": 2655.8383747332387,
+      "output_tokens_per_second_range": [
+        2654.2516829556503,
+        2655.845259691906
+      ],
+      "peak_running": [
+        116,
+        116,
+        116
+      ],
+      "preemptions": null,
+      "ttft_ms": {
+        "p50": 25018.287599000003,
+        "p95": 45111.210855000005
+      },
+      "inter_token_ms": {
+        "p50": 0.0,
+        "p95": 137.2802519999965
+      },
+      "warmup_output_tokens_per_second": 2660.656240498812,
+      "trials": [
+        {
+          "seconds": 50.441944805,
+          "output_tokens_per_second": 2655.845259691906,
+          "ttft_ms": {
+            "p50": 24996.553119999997,
+            "p95": 45084.088925000004
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 137.2802519999965
+          }
+        },
+        {
+          "seconds": 50.44207557,
+          "output_tokens_per_second": 2655.8383747332387,
+          "ttft_ms": {
+            "p50": 25018.287599000003,
+            "p95": 45111.210855000005
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 137.328973999999
+          }
+        },
+        {
+          "seconds": 50.472229465,
+          "output_tokens_per_second": 2654.2516829556503,
+          "ttft_ms": {
+            "p50": 25068.663822000002,
+            "p95": 45171.177473
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 137.26116599999472
+          }
+        }
+      ]
+    },
+    {
+      "engine": "vLLM",
+      "slots": 116,
+      "k": 3,
+      "status": "measured",
+      "kv_cache_capacity_tokens": 101888,
+      "compilation_mode": "VLLM_COMPILE",
+      "cuda_graph_mode": "FULL_AND_PIECEWISE",
+      "packages": {
+        "vllm": "0.34.0",
+        "torch": "2.14.0",
+        "triton": "3.8.0",
+        "transformers": "5.22.2"
+      },
+      "output_tokens_per_second": 1602.390828720963,
+      "output_tokens_per_second_range": [
+        1593.298245421987,
+        1637.6568006574885
+      ],
+      "peak_running": [
+        30,
+        30,
+        30
+      ],
+      "preemptions": [
+        18,
+        16,
+        19
+      ],
+      "ttft_ms": {
+        "p50": 55006.01453956915,
+        "p95": 80592.97309583053
+      },
+      "inter_token_ms": {
+        "p50": 0.0,
+        "p95": 68.87519499287009
+      },
+      "warmup_output_tokens_per_second": 1622.339958029109,
+      "trials": [
+        {
+          "seconds": 84.08093110308982,
+          "output_tokens_per_second": 1593.298245421987,
+          "ttft_ms": {
+            "p50": 55006.01453956915,
+            "p95": 80592.97309583053
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 66.16725097410381
+          }
+        },
+        {
+          "seconds": 83.60382348601706,
+          "output_tokens_per_second": 1602.390828720963,
+          "ttft_ms": {
+            "p50": 55495.74587296229,
+            "p95": 81060.4230009485
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 68.87519499287009
+          }
+        },
+        {
+          "seconds": 81.80346452700906,
+          "output_tokens_per_second": 1637.6568006574885,
+          "ttft_ms": {
+            "p50": 53962.504188588355,
+            "p95": 79112.767426559
+          },
+          "inter_token_ms": {
+            "p50": 0.0,
+            "p95": 69.45365201681852
+          }
+        }
+      ]
+    }
+  ],
+  "resume": {
+    "instance_id": 64514591,
+    "previously_measured_cases": [
+      "qwen-s106-k0",
+      "vllm-s106-k0",
+      "qwen-s116-k3"
+    ],
+    "first_resumed_case": "vllm-s116-k3",
+    "interrupted_attempt": "The first attempt ended during CUDA graph capture without timed results.",
+    "gpu": {
+      "name": "NVIDIA A100-SXM4-80GB",
+      "memory_mib": 81920,
+      "driver_version": "610.57.04",
+      "power_limit_w": 500.0
+    }
+  },
+  "cross_engine_comparisons": [
+    {
+      "slots": 106,
+      "k": 0,
+      "qwen_vs_vllm_percent": -13.979053723910317
+    },
+    {
+      "slots": 106,
+      "k": 3,
+      "qwen_vs_vllm_percent": 88.5509677203959
+    },
+    {
+      "slots": 116,
+      "k": 0,
+      "qwen_vs_vllm_percent": -13.676674496620954
+    },
+    {
+      "slots": 116,
+      "k": 3,
+      "qwen_vs_vllm_percent": 65.74223511084017
+    }
+  ],
+  "mtp_changes": [
+    {
+      "engine": "qwen.c",
+      "slots": 106,
+      "throughput_change_percent": 47.55404802974989
+    },
+    {
+      "engine": "qwen.c",
+      "slots": 116,
+      "throughput_change_percent": 43.9557928305923
+    },
+    {
+      "engine": "vLLM",
+      "slots": 106,
+      "throughput_change_percent": -32.68271708258289
+    },
+    {
+      "engine": "vLLM",
+      "slots": 116,
+      "throughput_change_percent": -25.023680570605123
+    }
+  ]
+}
