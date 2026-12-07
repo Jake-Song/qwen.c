@@ -129,6 +129,32 @@ class WorkerCollector:
         cached.add_metric([], graphs["cached"])
         yield cached
 
+        mixed = stats.get("mixed_cuda_graphs")
+        if mixed is not None:
+            yield counter(
+                "qwen_worker_mixed_graph_launches",
+                "Non-GDN fragments of mixed steps by CUDA graph launch mode.",
+                "mode",
+                {"capture": mixed["captures"], "replay": mixed["replays"], "direct": mixed["direct"]},
+            )
+            yield counter(
+                "qwen_worker_mixed_graph_evictions",
+                "Mixed CUDA graph shape buckets dropped to make room.",
+                None,
+                {"": mixed["evictions"]},
+            )
+            yield counter(
+                "qwen_worker_mixed_graph_capture_seconds",
+                "Host time capturing and instantiating mixed CUDA graph fragments.",
+                None,
+                {"": mixed["capture_seconds"]},
+            )
+            buckets = GaugeMetricFamily(
+                "qwen_worker_mixed_graph_buckets_cached", "CUDA graph shape buckets held across mixed caches."
+            )
+            buckets.add_metric([], mixed["cached"])
+            yield buckets
+
 
 class Metrics:
     def __init__(self):

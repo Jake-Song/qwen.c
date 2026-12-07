@@ -201,14 +201,23 @@ struct Stream {
 // captured, so shapes that occur once never pay for a capture; the least recently used graph
 // goes when the cache is full.
 class GraphCache {
-    struct Entry {
-        cudaGraphExec_t exec;
-        uint64_t used;
+public:
+    struct Bucket {
+        std::vector<cudaGraphExec_t> fragments;
+        uint64_t used = 0;
     };
-    std::map<std::vector<long long>, Entry> ready;
+
+private:
+    std::map<std::vector<long long>, Bucket> ready;
     std::set<std::vector<long long>> seen;
     uint64_t clock = 0;
     size_t limit;
+
+    static void release(const Bucket& bucket) {
+        for (auto exec : bucket.fragments)
+            if (exec)
+                cudaGraphExecDestroy(exec);
+    }
 
 public:
     size_t captures = 0, replays = 0, direct = 0, evictions = 0;
@@ -216,32 +225,51 @@ public:
     explicit GraphCache(size_t limit) : limit(limit) {}
     ~GraphCache() {
         for (auto& entry : ready)
-            cudaGraphExecDestroy(entry.second.exec);
+            release(entry.second);
     }
     GraphCache(const GraphCache&) = delete;
     GraphCache& operator=(const GraphCache&) = delete;
+    bool enabled() const { return limit != 0; }
     size_t size() const { return ready.size(); }
 
-    template <class Issue>
-    void run(cudaStream_t stream, const std::vector<long long>& key, Issue&& issue) {
-        if (!limit) {
-            ++direct;
-            issue();
-            return;
-        }
+    Bucket* select(const std::vector<long long>& key) {
+        if (!limit)
+            return nullptr;
 
         auto it = ready.find(key);
-
         if (it == ready.end()) {
             if (seen.size() > 16 * limit)
                 seen.clear();
 
-            if (seen.insert(key).second) {
-                ++direct;
-                issue();
-                return;
-            }
+            if (seen.insert(key).second)
+                return nullptr;
 
+            if (ready.size() >= limit) {
+                auto oldest = std::min_element(ready.begin(), ready.end(), [](auto& a, auto& b) {
+                    return a.second.used < b.second.used;
+                });
+                release(oldest->second);
+                ready.erase(oldest);
+                ++evictions;
+            }
+            it = ready.try_emplace(key).first;
+        }
+        it->second.used = ++clock;
+        return &it->second;
+    }
+
+    template <class Issue>
+    void run(cudaStream_t stream, Bucket* bucket, size_t fragment, Issue&& issue) {
+        if (!bucket) {
+            ++direct;
+            issue();
+            return;
+        }
+        if (bucket->fragments.size() <= fragment)
+            bucket->fragments.resize(fragment + 1, nullptr);
+        auto& exec = bucket->fragments[fragment];
+
+        if (!exec) {
             const auto capture_start = std::chrono::steady_clock::now();
             cudaGraph_t graph = nullptr;
             CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
@@ -256,7 +284,6 @@ public:
             }
 
             CUDA(cudaStreamEndCapture(stream, &graph));
-            cudaGraphExec_t exec = nullptr;
             const cudaError_t made = cudaGraphInstantiate(&exec, graph, 0);
             cudaGraphDestroy(graph);
             CUDA(made);
@@ -264,23 +291,21 @@ public:
                                                              capture_start)
                                    .count();
 
-            if (ready.size() >= limit) {
-                auto oldest = std::min_element(ready.begin(), ready.end(), [](auto& a, auto& b) {
-                    return a.second.used < b.second.used;
-                });
-                cudaGraphExecDestroy(oldest->second.exec);
-                ready.erase(oldest);
-                ++evictions;
-            }
-
-            it = ready.emplace(key, Entry{exec, 0}).first;
             ++captures;
         } else {
             ++replays;
         }
 
-        it->second.used = ++clock;
-        CUDA(cudaGraphLaunch(it->second.exec, stream));
+        CUDA(cudaGraphLaunch(exec, stream));
+    }
+
+    template <class Issue>
+    void run(cudaStream_t stream, const std::vector<long long>& key, Issue&& issue) {
+        run(stream, select(key), 0, std::forward<Issue>(issue));
+    }
+
+    GraphStats stats() const {
+        return {captures, replays, direct, size(), evictions, capture_seconds};
     }
 };
 
@@ -318,6 +343,8 @@ struct Engine::Impl {
     cudaStream_t stream = engine_stream.handle;
     Blas blas{stream};
     GraphCache graphs;
+    // Separate shape limits prevent variable FlashAttention layouts from evicting MoE graphs.
+    GraphCache mixed_rows, mixed_attention, mixed_head;
     int max_rows, max_seqs, page_stride, page_count, ff_pitch, draft_depth;
     Device<B> embedding, head;
     Device<float> final_norm;
@@ -328,6 +355,8 @@ struct Engine::Impl {
     Device<int> mtp_source;
     Device<Row> rows;
     Device<Segment> segments;
+    std::vector<ConvolutionTile> conv_tiles;
+    Device<ConvolutionTile> conv_tile_device;
     Device<Sample> samples;
     Device<int> page_table, counts, offsets, expert, order, sampled;
     Device<B> x, normed, proj, work, context, branch, packed, gateup, activated, shared_act,
@@ -368,8 +397,12 @@ struct Engine::Impl {
     std::unique_ptr<Event[]> phase_events;
 
     Impl(const Checkpoint& model, int seqs, int max_tokens, int limit, double memory_fraction,
-         bool flash_attention, bool recurrent_delta, int mtp_depth, int graph_limit)
-        : c(model.c), graphs(flash_attention ? graph_limit : 0), max_rows(max_tokens),
+         bool flash_attention, bool recurrent_delta, int mtp_depth, int graph_limit,
+         int mixed_graph_buckets)
+        : c(model.c), graphs(flash_attention ? graph_limit : 0),
+          mixed_rows(flash_attention ? mixed_graph_buckets : 0),
+          mixed_attention(flash_attention ? mixed_graph_buckets : 0),
+          mixed_head(flash_attention ? mixed_graph_buckets : 0), max_rows(max_tokens),
           max_seqs(std::min(seqs, max_tokens)), page_stride(ceildiv(limit, page_size)),
           ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), draft_depth(mtp_depth),
           flash(flash_attention) {
@@ -507,6 +540,11 @@ struct Engine::Impl {
         size_t r = max_rows;
         rows.allocate(r);
         segments.allocate(max_seqs);
+        if (max_rows > ConvolutionTile::width && std::count(c.full.begin(), c.full.end(), false)) {
+            size_t capacity = max_seqs + r / ConvolutionTile::width;
+            conv_tiles.reserve(capacity);
+            conv_tile_device.allocate(capacity);
+        }
         int max_outputs = std::min(max_rows, max_seqs * (1 + mtp_depth));
         samples.allocate(max_outputs);
         counts.allocate(c.experts);
@@ -601,13 +639,38 @@ struct Engine::Impl {
                   << (flash && graph_limit ? ", CUDA graphs" : "") << "\n";
     }
 
+    void plan_convolution(const Batch& b) {
+        constexpr int width = ConvolutionTile::width;
+        conv_tiles.clear();
+        if (!conv_tile_device.p || b.rows.size() - b.decode_rows <= width ||
+            std::none_of(b.segments.begin(), b.segments.end(),
+                         [](const Segment& s) { return s.draft < 0 && s.length > width; }))
+            return;
+
+        for (int i = 0, ns = int(b.segments.size()); i < ns; ++i) {
+            const Segment& s = b.segments[i];
+            // A speculative segment keeps its existing history and journal updates in one tile.
+            int tile_width = s.draft < 0 ? width : s.length;
+            for (int offset = 0; offset < s.length; offset += tile_width)
+                conv_tiles.push_back({i, offset, std::min(tile_width, s.length - offset)});
+        }
+        conv_tile_device.upload(conv_tiles.data(), conv_tiles.size());
+    }
+
     template <bool verify = false>
     void delta(Layer& l, int n, int ns) {
         int pitch = c.channels() + c.vwidth() + 2 * c.value_heads;
         blas.linear(normed.p, l.input_proj.p, proj.p, n, c.hidden, pitch);
-        convolution<verify><<<dim3(ceildiv(c.channels(), 128), ns), 128, 0, stream>>>(
-            proj.p, l.conv.p, l.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
-            l.conv_journal.p, draft_depth);
+        int blocks = ceildiv(c.channels(), 128);
+        if (conv_tiles.empty()) {
+            convolution<verify><<<dim3(blocks, ns), 128, 0, stream>>>(
+                proj.p, l.conv.p, l.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
+                l.conv_journal.p, draft_depth);
+        } else {
+            convolution<verify, true><<<dim3(blocks, conv_tiles.size()), 128, 0, stream>>>(
+                proj.p, l.conv.p, l.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
+                l.conv_journal.p, draft_depth, conv_tile_device.p);
+        }
         delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p,
                                                     gates.p, c.key_heads, c.value_heads, c.dk,
                                                     c.vwidth(), c.channels(), pitch);
@@ -926,14 +989,19 @@ struct Engine::Impl {
     }
     void forward(int n, int ns, int outputs, bool verify, Event* marks,
                  std::vector<MoeLayerProfile>* profile);
+    void forward_mixed(int n, int ns, int outputs, bool verify);
+    void layer_input(Layer& l, int n);
+    void layer_output(Layer& l, int n, Event* mixer_end = nullptr, MoeLayerProfile* profile = nullptr);
+    void forward_head(int n, int outputs);
     void forward_draft(int n, int count, bool from_target);
     std::vector<long long> graph_key(std::initializer_list<long long> head) const;
 };
 
 Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, double fraction,
-               bool flash_attention, bool recurrent_delta, int mtp_depth, int cuda_graphs)
+               bool flash_attention, bool recurrent_delta, int mtp_depth, int cuda_graphs,
+               int mixed_graph_buckets)
     : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, flash_attention,
-                                  recurrent_delta, mtp_depth, cuda_graphs)),
+                                  recurrent_delta, mtp_depth, cuda_graphs, mixed_graph_buckets)),
       slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group) {}
 Engine::~Engine() = default;
 size_t Engine::used_memory() const {
@@ -942,8 +1010,20 @@ size_t Engine::used_memory() const {
     return total - free;
 }
 GraphStats Engine::graph_stats() const {
-    const auto& g = impl->graphs;
-    return {g.captures, g.replays, g.direct, g.size(), g.evictions, g.capture_seconds};
+    return impl->graphs.stats();
+}
+GraphStats Engine::mixed_graph_stats() const {
+    GraphStats stats;
+    for (const auto* cache : {&impl->mixed_rows, &impl->mixed_attention, &impl->mixed_head}) {
+        const auto part = cache->stats();
+        stats.captures += part.captures;
+        stats.replays += part.replays;
+        stats.direct += part.direct;
+        stats.cached += part.cached;
+        stats.evictions += part.evictions;
+        stats.capture_seconds += part.capture_seconds;
+    }
+    return stats;
 }
 void Engine::map_pages(int slot, const std::vector<int>& pages) {
     auto& e = *impl;
@@ -966,6 +1046,24 @@ void Engine::map_pages(int slot, const std::vector<int>& pages) {
                     pages.size() * sizeof(int), cudaMemcpyHostToDevice));
 }
 
+void Engine::Impl::layer_input(Layer& l, int n) {
+    norm<<<n, 256, 0, stream>>>(x.p, l.input_norm.p, normed.p, c.hidden, c.eps);
+}
+
+void Engine::Impl::layer_output(Layer& l, int n, Event* mixer_end, MoeLayerProfile* profile) {
+    residual<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(x.p, branch.p, n * c.hidden);
+    if (mixer_end)
+        mixer_end->record(stream);
+    norm<<<n, 256, 0, stream>>>(x.p, l.post_norm.p, normed.p, c.hidden, c.eps);
+    if (profile) {
+        profile_moe(l, n, *profile);
+    } else {
+        route_experts(l, n);
+        routed_experts(l, n);
+        finish_moe(l, n, x.p);
+    }
+}
+
 // The launches of one step after its uploads and plans. Without events or a MoE profile it reads
 // nothing from the host but the arguments and the plans, which graph_key covers.
 void Engine::Impl::forward(int n, int ns, int outputs, bool verify, Event* marks,
@@ -978,7 +1076,7 @@ void Engine::Impl::forward(int n, int ns, int outputs, bool verify, Event* marks
 
     for (size_t i = 0; i < layer_count; ++i) {
         auto& l = layers[i];
-        norm<<<n, 256, 0, stream>>>(x.p, l.input_norm.p, normed.p, c.hidden, c.eps);
+        layer_input(l, n);
 
         if (c.full[i])
             full_attention(l, n);
@@ -987,25 +1085,61 @@ void Engine::Impl::forward(int n, int ns, int outputs, bool verify, Event* marks
         else
             delta(l, n, ns);
 
-        residual<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(x.p, branch.p, n * c.hidden);
-
-        if (marks)
-            marks[2 + 2 * i].record(stream);
-
-        norm<<<n, 256, 0, stream>>>(x.p, l.post_norm.p, normed.p, c.hidden, c.eps);
-
-        if (profile)
-            profile_moe(l, n, (*profile)[i]);
-        else {
-            route_experts(l, n);
-            routed_experts(l, n);
-            finish_moe(l, n, x.p);
-        }
+        layer_output(l, n, marks ? &marks[2 + 2 * i] : nullptr,
+                     profile ? &(*profile)[i] : nullptr);
 
         if (marks)
             marks[3 + 2 * i].record(stream);
     }
 
+    forward_head(n, outputs);
+}
+
+void Engine::Impl::forward_mixed(int n, int ns, int outputs, bool verify) {
+    auto* row_bucket = mixed_rows.select({n});
+    auto* attention_bucket = mixed_attention.select(graph_key({n}));
+
+    // Each graph ends at the input of a GDN mixer. The next graph starts at its residual,
+    // so all launches, including the direct mixer, retain model order on the engine stream.
+    const size_t end = layers.size();
+    size_t previous = end;
+    for (size_t next = 0; next <= end; ++next) {
+        if (next < end && c.full[next])
+            continue;
+
+        const size_t first = previous == end ? 0 : previous + 1;
+        const bool has_attention = first < next;
+        auto& cache = has_attention ? mixed_attention : mixed_rows;
+        cache.run(stream, has_attention ? attention_bucket : row_bucket, next, [&] {
+            if (previous == end)
+                embed<<<n, 256, 0, stream>>>(rows.p, embedding.p, x.p, c.hidden);
+            else
+                layer_output(layers[previous], n);
+
+            for (size_t i = first; i < next; ++i) {
+                auto& l = layers[i];
+                layer_input(l, n);
+                full_attention(l, n);
+                layer_output(l, n);
+            }
+            if (next < end)
+                layer_input(layers[next], n);
+        });
+
+        if (next < end) {
+            if (verify)
+                delta<true>(layers[next], n, ns);
+            else
+                delta(layers[next], n, ns);
+        }
+        previous = next;
+    }
+
+    if (outputs || target_hidden.p)
+        mixed_head.run(stream, {n, outputs}, [&] { forward_head(n, outputs); });
+}
+
+void Engine::Impl::forward_head(int n, int outputs) {
     // Preserve the post-final-norm target hidden for every prompt and verification row.
     if (target_hidden.p)
         norm<<<n, 256, 0, stream>>>(x.p, final_norm.p, target_hidden.p, c.hidden, c.eps);
@@ -1069,6 +1203,7 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
     e.rows.upload(b.rows.data(), n);
     e.segments.upload(b.segments.data(), ns);
     e.samples.upload(b.samples.data(), outputs);
+    e.plan_convolution(b);
     if (e.delta_capacity) {
         e.delta_plan.build(b, e.delta_capacity);
         e.delta_runs.upload(e.delta_plan.runs.data(), e.delta_plan.runs.size());
@@ -1108,6 +1243,8 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
         phases->head_ms = marks[1 + 2 * layer_count].until(marks[2 + 2 * layer_count]);
         phases->enqueue_ms =
             std::chrono::duration<float, std::milli>(issue_end - issue_start).count();
+    } else if (!profile && e.mixed_rows.enabled() && b.decode_rows > 0 && b.decode_rows < n) {
+        e.forward_mixed(n, ns, outputs, verify);
     } else if (profile || b.decode_rows != n || !e.delta_plan.runs.empty()) {
         // Prompt rows make nearly every step's shape new; they run directly.
         e.forward(n, ns, outputs, verify, nullptr, profile);

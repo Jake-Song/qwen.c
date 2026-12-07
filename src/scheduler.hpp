@@ -9,7 +9,7 @@ constexpr int max_mtp_depth = 8;
 
 struct Options {
     fs::path model, input, metrics, dump;
-    int max_waiting = 128, mtp_depth = 0, cuda_graphs = 256;
+    int max_waiting = 128, mtp_depth = 0, cuda_graphs = 256, mixed_graph_buckets = 0;
     int seqs = 0; // An omitted slot limit is resolved after the attention and profiling flags.
     int rows = 2048, context = 4096, repeat = 1, prefill_batch_min = 0;
     double fraction = .94;
@@ -19,6 +19,15 @@ struct Options {
     bool inspect = false, ignore_eos = false, warmup = false, profile_moe = false,
          exact_tiles = false, profile_phases = false, flash_attention = false, recurrent_delta = false;
 };
+
+inline json graph_counters(const GraphStats& now, const GraphStats& before = {}) {
+    return {{"captures", now.captures - before.captures},
+            {"replays", now.replays - before.replays},
+            {"direct", now.direct - before.direct},
+            {"cached", now.cached},
+            {"evictions", now.evictions - before.evictions},
+            {"capture_seconds", now.capture_seconds - before.capture_seconds}};
+}
 
 struct Request {
     json id;

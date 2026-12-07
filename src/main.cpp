@@ -71,6 +71,8 @@ static Options options(int argc, char** argv) {
             o.exact_tiles = true; // Always on: the expert GEMMs read the tile count on the GPU.
         else if (flag == "--cuda-graphs")
             o.cuda_graphs = value() == "0" ? 0 : positive(argv[i], 65535);
+        else if (flag == "--mixed-graph-buckets")
+            o.mixed_graph_buckets = value() == "0" ? 0 : positive(argv[i], 65535);
         else if (flag == "--flash-attention")
             o.flash_attention = true;
         else if (flag == "--mtp-k") {
@@ -106,6 +108,7 @@ static Options options(int argc, char** argv) {
                    "       [--longest-output-first] (offline batches only)\n"
                    "       [--flash-attention] [--cuda-graphs N] [--recurrent-delta] [--mtp-k 0..8] [--profile-moe] [--profile-phases]\n"
                    "       --cuda-graphs keeps up to N CUDA graphs of FlashAttention steps (default 256, 0 disables).\n"
+                   "       --mixed-graph-buckets N keeps N shape buckets per graph type for mixed steps (default 0).\n"
                    "       --max-seqs defaults to 106 with --flash-attention, otherwise 80.\n"
                    "       --profile-moe defaults to 80 slots for its 80-row decode samples.\n";
             std::exit(0);
@@ -124,6 +127,9 @@ static Options options(int argc, char** argv) {
     if (o.profile_phases && (o.metrics.empty() || o.profile_moe))
         throw std::runtime_error(
             "--profile-phases requires --metrics FILE and excludes --profile-moe");
+
+    if (o.mixed_graph_buckets && !o.flash_attention)
+        throw std::runtime_error("--mixed-graph-buckets requires --flash-attention");
 
     if (o.serve && (o.inspect || !o.input.empty() || !o.metrics.empty() || !o.dump.empty() ||
                     o.warmup || o.repeat != 1))
@@ -212,6 +218,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
                 << std::flush;
     };
     const GraphStats graphs_before = engine.graph_stats();
+    const GraphStats mixed_graphs_before = engine.mixed_graph_stats();
     auto start = Clock::now();
     auto elapsed = [&]() { return std::chrono::duration<double>(Clock::now() - start).count(); };
 
@@ -373,14 +380,8 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         {"decode80_steps", decode80_ms.size()},
         {"decode80_seconds", std::accumulate(decode80_ms.begin(), decode80_ms.end(), 0.0) / 1000},
         {"decode80_ms", percentiles(decode80_ms)}};
-    const GraphStats graphs = engine.graph_stats();
-    record["cuda_graphs"] = {{"captures", graphs.captures - graphs_before.captures},
-                             {"replays", graphs.replays - graphs_before.replays},
-                             {"direct", graphs.direct - graphs_before.direct},
-                             {"cached", graphs.cached},
-                             {"evictions", graphs.evictions - graphs_before.evictions},
-                             {"capture_seconds",
-                              graphs.capture_seconds - graphs_before.capture_seconds}};
+    record["cuda_graphs"] = graph_counters(engine.graph_stats(), graphs_before);
+    record["mixed_cuda_graphs"] = graph_counters(engine.mixed_graph_stats(), mixed_graphs_before);
     if (o.mtp_depth) {
         record["mtp"] = {{"verification_rounds", scheduler.verification_rounds},
                          {"proposed_by_depth", scheduler.proposed},
@@ -453,7 +454,7 @@ int main(int argc, char** argv) {
         o.context = std::min(o.context, model.c.max_context);
         if (o.serve) {
             Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.flash_attention,
-                          o.recurrent_delta, o.mtp_depth, o.cuda_graphs);
+                          o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets);
             serve(engine, model.c, o);
             return 0;
         }
@@ -474,7 +475,7 @@ int main(int argc, char** argv) {
 
         int seqs = std::min<size_t>(o.seqs, requests.size());
         Engine engine(model, seqs, o.rows, o.context, o.fraction, o.flash_attention,
-                      o.recurrent_delta, o.mtp_depth, o.cuda_graphs);
+                      o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets);
 
         if (!o.dump.empty())
             fs::create_directories(o.dump);
@@ -511,6 +512,7 @@ int main(int argc, char** argv) {
                         {"moe_exact_tiles", o.exact_tiles},
                         {"flash_attention", o.flash_attention},
                         {"cuda_graphs", o.flash_attention ? o.cuda_graphs : 0},
+                        {"mixed_graph_buckets", o.mixed_graph_buckets},
                         {"force_recurrent_delta", o.recurrent_delta},
                         {"mtp_k", o.mtp_depth},
                         {"memory_fraction", o.fraction},

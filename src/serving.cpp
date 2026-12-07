@@ -51,7 +51,6 @@ class Worker {
     Counters counters;
 
     json stats(const json& id) const {
-        const GraphStats graphs = engine.graph_stats();
         json steps = json::object(), engine_seconds = json::object();
         for (size_t i = 0; i < Counters::kinds.size(); ++i) {
             steps[Counters::kinds[i]] = counters.steps[i];
@@ -80,13 +79,9 @@ class Worker {
                   {"proposed_by_depth", scheduler.proposed},
                   {"eligible_by_depth", scheduler.eligible},
                   {"accepted_by_depth", scheduler.accepted}}},
-                {"cuda_graphs",
-                 {{"captures", graphs.captures},
-                  {"replays", graphs.replays},
-                  {"direct", graphs.direct},
-                  {"cached", graphs.cached},
-                  {"evictions", graphs.evictions},
-                  {"capture_seconds", graphs.capture_seconds}}}};
+                {"cuda_graphs", graph_counters(engine.graph_stats())},
+                {"mixed_cuda_graphs", graph_counters(engine.mixed_graph_stats())},
+                {"mixed_graph_buckets", options.mixed_graph_buckets}};
     }
 
     void admit_waiting() {

@@ -166,7 +166,8 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 
 옵션:
 - `--moe-exact-tiles`: 이전 명령과의 호환용입니다. 현재는 항상 실제 타일 수만 실행합니다.
-- `--cuda-graphs N`: 보관할 CUDA Graph 수를 바이너리에 전달합니다. `0`이면 그래프 없이 측정합니다.
+- `--cuda-graphs N`: 프리필 행이 없는 스텝과 MTP 초안의 CUDA Graph 보관 수입니다. `0`이면 이 경로의 그래프를 끕니다.
+- `--mixed-graph-buckets N`: FlashAttention 혼합 스텝에서 GDN을 직접 실행하고 나머지 구간을 CUDA Graph로 재사용합니다. 일반 구간은 전체 행 수, FlashAttention 포함 구간은 행 수와 어텐션 호출 형태, 출력 헤드는 행 수와 출력 수가 일치할 때 재사용합니다. 종류별로 최대 `N`개 형태를 보관하며 기본값 `0`은 혼합 스텝을 직접 실행합니다. HTTP 서버에서는 `--` 뒤에 이 옵션을 전달합니다.
 - `--flash-attention`: 전체 어텐션을 FlashAttention 2로 실행하는 경로 측정
 - `--longest-output-first`는 큐 전체를 알고 있는 오프라인 배치에서 최대 출력 토큰이 큰 요청부터 실행합니다. 동일한 출력 상한의 요청은 제출 순서를 따릅니다.
 - `--max-batch-tokens N`은 한 스텝에서 처리할 입력·검증 행의 총 상한입니다. 기본값은 2,048입니다.

@@ -64,7 +64,7 @@ public:
     // `cuda_graphs` is how many are kept (0 issues every launch directly).
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
            bool flash_attention = false, bool recurrent_delta = false, int mtp_depth = 0,
-           int cuda_graphs = 0);
+           int cuda_graphs = 0, int mixed_graph_buckets = 0);
     ~Engine();
     void map_pages(int slot, const std::vector<int>& pages);
     std::vector<int> step(const Batch&, std::vector<float>* logits,
@@ -74,4 +74,5 @@ public:
                            const std::vector<Sample>& samples, bool target_hidden);
     size_t used_memory() const;
     GraphStats graph_stats() const;
+    GraphStats mixed_graph_stats() const;
 };

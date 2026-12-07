@@ -138,6 +138,9 @@ COUNTERS = (
     "qwen_worker_graph_launches",
     "qwen_worker_graph_evictions",
     "qwen_worker_graph_capture_seconds",
+    "qwen_worker_mixed_graph_launches",
+    "qwen_worker_mixed_graph_evictions",
+    "qwen_worker_mixed_graph_capture_seconds",
     "process_cpu_seconds",
 )
 GAUGES = (
@@ -146,6 +149,7 @@ GAUGES = (
     "qwen_requests_waiting",
     "qwen_requests_running",
     "qwen_worker_graphs_cached",
+    "qwen_worker_mixed_graph_buckets_cached",
     "process_resident_memory_bytes",
 )
 
@@ -226,6 +230,14 @@ def worker_summary(counters, window):
             "capture_seconds": round(capture, 3),
             "capture_ms_each": ratio(capture * 1000, graphs.get("capture", 0), 3),
             "capture_fraction_of_busy": ratio(capture, busy),
+        }
+    mixed = counters.get("qwen_worker_mixed_graph_launches")
+    if mixed:
+        summary["mixed_graphs"] = {
+            "fragments": mixed,
+            "replay_fraction": ratio(mixed.get("replay", 0), sum(mixed.values())),
+            "evictions": counters["qwen_worker_mixed_graph_evictions"].get(""),
+            "capture_seconds": counters["qwen_worker_mixed_graph_capture_seconds"].get(""),
         }
     return summary
 

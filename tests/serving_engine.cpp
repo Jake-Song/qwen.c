@@ -16,7 +16,7 @@ struct Engine::Impl {
 };
 
 Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, int,
-               int)
+               int, int)
     : impl(std::make_unique<Impl>()), slots(max_seqs),
       pages(slots * ((context + page_size - 1) / page_size)), page_group(1) {
     impl->max_rows = max_rows;
@@ -40,6 +40,9 @@ size_t Engine::used_memory() const {
 }
 
 GraphStats Engine::graph_stats() const {
+    return {};
+}
+GraphStats Engine::mixed_graph_stats() const {
     return {};
 }
 

@@ -19,6 +19,7 @@ def main():
     p.add_argument("--max-seqs", type=int, default=16)
     p.add_argument("--max-new-tokens", type=int, default=48)
     p.add_argument("--max-prompt", type=int, default=90)
+    p.add_argument("--mixed-graph-buckets", type=int, default=0)
     p.add_argument("--extra", nargs=argparse.REMAINDER, default=[],
                    help="further qwen35 flags for both runs, e.g. --mtp-k 3")
     args = p.parse_args()
@@ -48,14 +49,19 @@ def main():
             cmd = [
                 args.binary, "--model", str(args.model), "--input", str(requests),
                 "--flash-attention", "--max-seqs", str(args.max_seqs), "--ignore-eos",
-                "--cuda-graphs", graphs, "--dump-logits", str(dump), "--metrics", str(metrics),
+                "--cuda-graphs", graphs, "--mixed-graph-buckets",
+                str(args.mixed_graph_buckets if label == "graphs" else 0),
+                "--dump-logits", str(dump), "--metrics", str(metrics),
                 *args.extra,
             ]
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True)
             outputs = {r["id"]: r["output_ids"] for r in map(json.loads, proc.stdout.splitlines())}
             logits = {r["id"]: np.fromfile(dump / f"{r['id']}.f32", dtype="<f4") for r in rows}
             runs[label] = outputs, logits
-            report[label] = json.loads(metrics.read_text())["trials"][0]["cuda_graphs"]
+            trial = json.loads(metrics.read_text())["trials"][-1]
+            report[label] = trial["cuda_graphs"]
+            if args.mixed_graph_buckets:
+                report[f"{label}_mixed"] = trial["mixed_cuda_graphs"]
 
         (direct, direct_logits), (graphed, graphed_logits) = runs["direct"], runs["graphs"]
         report["same_tokens"] = direct == graphed
@@ -66,6 +72,8 @@ def main():
         report["passed"] = (
             report["same_tokens"] and report["same_logits"] and report["graphs"]["replays"] > 0
         )
+        if args.mixed_graph_buckets:
+            report["passed"] = report["passed"] and report["graphs_mixed"]["replays"] > 0
 
     print(json.dumps(report))
     if args.output:

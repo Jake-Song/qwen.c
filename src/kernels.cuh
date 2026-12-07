@@ -483,22 +483,42 @@ __global__ void gate_attention(B* out, const B* proj, int heads, int kvh) {
     value = bf(f(value) * rounded(sigmoid(gate)));
 }
 
-template <bool verify = false>
+struct ConvolutionTile {
+    static constexpr int width = 32;
+    int segment, offset, length;
+};
+
+template <bool verify = false, bool tiled = false>
 __global__ void convolution(const B* proj, const B* weights, B* history, B* values,
                             const Segment* segments, int channels, int pitch, int kernel,
-                            B* journal = nullptr, int draft_depth = 0) {
+                            B* journal = nullptr, int draft_depth = 0,
+                            const ConvolutionTile* tiles = nullptr) {
     int c = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (c >= channels)
         return;
 
-    Segment s = segments[blockIdx.y];
+    int segment = blockIdx.y, offset = 0;
+    if constexpr (tiled) {
+        segment = tiles[blockIdx.y].segment;
+        offset = tiles[blockIdx.y].offset;
+    }
+    Segment s = segments[segment];
+    int length = s.length;
+    if constexpr (tiled)
+        length = tiles[blockIdx.y].length;
     const int taps = kernel - 1;
     size_t start = size_t(s.slot) * taps * channels + c;
     const size_t log_base = size_t(s.slot) * draft_depth;
     float window[8];
 
     for (int k = 0; k < taps; ++k) {
+        if constexpr (tiled) {
+            if (offset) {
+                window[k] = f(proj[size_t(s.first + offset - taps + k) * pitch + c]);
+                continue;
+            }
+        }
         int source = k;
         if constexpr (verify) {
             source += s.accepted_drafts;
@@ -510,7 +530,7 @@ __global__ void convolution(const B* proj, const B* weights, B* history, B* valu
         window[k] = s.position ? f(history[start + source * channels]) : 0;
     }
 
-    for (int t = s.first; t < s.first + s.length; ++t) {
+    for (int t = s.first + offset; t < s.first + offset + length; ++t) {
         window[kernel - 1] = f(proj[size_t(t) * pitch + c]);
         float dot = 0;
 
@@ -537,6 +557,15 @@ __global__ void convolution(const B* proj, const B* weights, B* history, B* valu
     if constexpr (verify) {
         if (s.draft >= 0)
             return;
+    }
+    if constexpr (tiled) {
+        // Only the first tile reads and writes history. Later tiles seed their window from proj.
+        if (offset)
+            return;
+        if (length < s.length) {
+            for (int k = 0; k < taps; ++k)
+                window[k] = f(proj[size_t(s.first + s.length - taps + k) * pitch + c]);
+        }
     }
     for (int k = 0; k < kernel - 1; ++k)
         history[start + k * channels] = bf(window[k]);
