@@ -13,6 +13,7 @@ Checkpoint::Checkpoint(const std::filesystem::path&, bool) : c{} {
 struct Engine::Impl {
     int max_rows;
     std::vector<int> positions, mapped_pages, journals, tentative;
+    std::vector<Row> last_rows;
 };
 
 Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, int,
@@ -27,6 +28,45 @@ Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, doubl
 }
 
 Engine::~Engine() = default;
+
+size_t Engine::prefix_bytes(int tokens) const {
+    // Model a fixed recurrent-state cost and a token-dependent KV cost.
+    return (1U << 18) + size_t(tokens) * sizeof(int);
+}
+
+PrefixState Engine::save_prefix(int slot, const std::vector<int>&, int tokens) {
+    if (impl->positions.at(slot) != tokens)
+        throw std::runtime_error("invalid prompt snapshot");
+    return PrefixState(reinterpret_cast<unsigned char*>(new int(tokens)),
+                       [](unsigned char* p) { delete reinterpret_cast<int*>(p); });
+}
+
+void Engine::restore_prefix(const PrefixState& state, int slot, const std::vector<int>&, int tokens) {
+    if (*reinterpret_cast<const int*>(state.get()) != tokens)
+        throw std::runtime_error("invalid prompt restore");
+    impl->positions.at(slot) = tokens;
+}
+
+void Engine::copy_prefix(int src, const std::vector<int>&, int dst, const std::vector<int>&,
+                         int tokens) {
+    if (impl->positions.at(src) != tokens)
+        throw std::runtime_error("invalid resident prompt snapshot");
+    impl->positions.at(dst) = tokens;
+}
+
+PrefixHidden Engine::prefix_hidden(int row) const {
+    return std::make_shared<std::vector<uint16_t>>(1, impl->last_rows.at(row).token);
+}
+
+std::vector<int> Engine::sample_prefixes(const std::vector<PrefixHidden>& hidden,
+                                          const std::vector<Sample>&, std::vector<float>*) {
+    if (int(hidden.size()) > impl->max_rows)
+        throw std::runtime_error("cached samples exceeded the step budget");
+    std::vector<int> output;
+    for (const auto& h : hidden)
+        output.push_back(h->front() == 6 ? 6 : h->front() + 1);
+    return output;
+}
 
 void Engine::map_pages(int slot, const std::vector<int>& allocated) {
     impl->positions.at(slot) = 0;
@@ -48,7 +88,10 @@ GraphStats Engine::mixed_graph_stats() const {
 
 std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
                               std::vector<MoeLayerProfile>*, StepPhases*) {
-    if (batch.rows.empty() || int(batch.rows.size()) > impl->max_rows)
+    impl->last_rows = batch.rows;
+    if (batch.rows.empty())
+        return {};
+    if (int(batch.rows.size()) > impl->max_rows)
         throw std::runtime_error("scheduler exceeded the step budget");
 
     for (const auto& s : batch.segments) {

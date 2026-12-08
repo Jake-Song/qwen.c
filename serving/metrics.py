@@ -87,6 +87,15 @@ class WorkerCollector:
             None,
             {"": stats["output_tokens"]},
         )
+        if "prefix_cache" in stats:
+            cache = stats["prefix_cache"]
+            for key, value in cache.items():
+                yield counter(
+                    f"qwen_prefix_cache_{key}",
+                    f"Native prompt prefix cache {key.replace('_', ' ')}.",
+                    None,
+                    {"": value},
+                )
         mtp = stats["mtp"]
         yield counter(
             "qwen_worker_mtp_verifications",

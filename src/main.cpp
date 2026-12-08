@@ -61,6 +61,11 @@ static Options options(int argc, char** argv) {
             o.rows = positive(value(), 65536);
         else if (flag == "--prefill-batch-min")
             o.prefill_batch_min = positive(value(), 65536);
+        else if (flag == "--prefix-cache-mib") {
+            auto mib = value();
+            o.prefix_cache_mib = mib == "0" ? 0 : positive(mib, 1048576);
+        } else if (flag == "--prefix-cache-block-tokens")
+            o.prefix_cache_block_tokens = positive(value(), 1048576);
         else if (flag == "--max-context")
             o.context = positive(value(), 1048576);
         else if (flag == "--repeat")
@@ -104,6 +109,7 @@ static Options options(int argc, char** argv) {
                 << "qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                    "       [--serve [--max-waiting N]] [--prefill-batch-min N]\n"
+                   "       [--prefix-cache-mib N] [--prefix-cache-block-tokens N]\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
                    "       [--longest-output-first] (offline batches only)\n"
                    "       [--flash-attention] [--cuda-graphs N] [--recurrent-delta] [--mtp-k 0..8] [--profile-moe] [--profile-phases]\n"
@@ -130,6 +136,9 @@ static Options options(int argc, char** argv) {
 
     if (o.mixed_graph_buckets && !o.flash_attention)
         throw std::runtime_error("--mixed-graph-buckets requires --flash-attention");
+
+    if (o.prefix_cache_mib && o.mtp_depth)
+        throw std::runtime_error("prompt-state caching currently requires --mtp-k 0");
 
     if (o.serve && (o.inspect || !o.input.empty() || !o.metrics.empty() || !o.dump.empty() ||
                     o.warmup || o.repeat != 1))
@@ -202,7 +211,8 @@ struct KindStats {
 };
 static json run(Engine& engine, const Config& c, const Options& o, const std::vector<Request>& req,
                 bool emit, bool dump_logits) {
-    Scheduler scheduler(engine, o.rows, o.mtp_depth, o.prefill_batch_min);
+    Scheduler scheduler(engine, o.rows, o.mtp_depth, o.prefill_batch_min,
+                        o.prefix_cache_mib, o.prefix_cache_block_tokens);
     size_t next = 0, inputs = 0, outputs = 0, peak = engine.used_memory();
     int steps = 0, max_active = 0;
     std::vector<double> ttft, itl, decode80_ms;
@@ -270,6 +280,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         auto ids =
             engine.step(b, dump_logits ? &logits : nullptr, profile ? &layer_profile : nullptr,
                         o.profile_phases ? &phases : nullptr);
+        scheduler.finish_prefixes(step, ids, dump_logits ? &logits : nullptr);
         scheduler.finish_mtp(step, ids, dump_logits ? &logits : nullptr, c, o.ignore_eos);
         double now = elapsed();
         const double step_ms = (now - step_start) * 1000;
@@ -382,6 +393,8 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         {"decode80_ms", percentiles(decode80_ms)}};
     record["cuda_graphs"] = graph_counters(engine.graph_stats(), graphs_before);
     record["mixed_cuda_graphs"] = graph_counters(engine.mixed_graph_stats(), mixed_graphs_before);
+    if (o.prefix_cache_mib)
+        record["prefix_cache"] = scheduler.prefix_stats();
     if (o.mtp_depth) {
         record["mtp"] = {{"verification_rounds", scheduler.verification_rounds},
                          {"proposed_by_depth", scheduler.proposed},

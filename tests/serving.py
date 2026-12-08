@@ -5,7 +5,9 @@ import asyncio
 import json
 import os
 import subprocess
+import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +71,62 @@ def check_slot_defaults(binary, directory):
         assert report["slots"] == expected, (flags, report["slots"])
         if "--profile-moe" in flags:
             assert report["trials"][0]["moe_profile"]
+
+
+def check_goodput():
+    from tools.benchmark_serving import Observation, goodput
+
+    at_limit = Observation("short", 0, 0, status=200, finish_reason="length",
+                           arrivals=[1000], elapsed_ms=4150, output_tokens=64)
+    rows = [at_limit, replace(at_limit, output_tokens=1, finish_reason="stop"),
+            replace(at_limit, arrivals=[1001]), replace(at_limit, elapsed_ms=4151),
+            replace(at_limit, output_tokens=0), replace(at_limit, arrivals=[]),
+            replace(at_limit, status=429), replace(at_limit, error="incomplete_stream"),
+            replace(at_limit, finish_reason="cancelled")]
+    assert goodput(rows, 10) == {"passed_requests": 2, "passed_output_tokens": 65,
+                                 "fraction_of_submitted": 2 / 9, "requests_per_second": 0.2,
+                                 "output_tokens_per_second": 6.5}
+
+
+def check_prefix_cache(binary, directory):
+    prefix = [1, 2, 3, 4] * 2
+    prompts = [prefix + [1], prefix + [6], prefix + [4] * 5, [6] + prefix,
+               prefix + [4] * 5, [4], prefix, prefix]
+    payload = "".join(
+        json.dumps({"id": i, "input_ids": prompt, "max_new_tokens": 3}) + "\n"
+        for i, prompt in enumerate(prompts)
+    )
+    metrics = directory / "prefix.json"
+    cmd = [binary, "--model", "fixture", "--max-seqs", "1", "--max-batch-tokens", "3",
+           "--ignore-eos", "--metrics", str(metrics)]
+    original = subprocess.run(cmd, input=payload, text=True, capture_output=True, check=True)
+    cached = subprocess.run(cmd + ["--prefix-cache-mib", "1", "--prefix-cache-block-tokens", "4"],
+                            input=payload, text=True, capture_output=True, check=True)
+    assert cached.stdout == original.stdout
+    trial, = json.loads(metrics.read_text())["trials"]
+    stats = trial["prefix_cache"]
+    assert (stats["queries"], stats["hits"], stats["hit_tokens"], stats["stores"]) == (8, 5, 44, 3)
+    assert stats["query_tokens"] == sum(map(len, prompts))
+    assert trial["input_tokens"] + stats["hit_tokens"] == stats["query_tokens"]
+
+    # A 1 MiB fixture cache holds three snapshots. Reusing A before D arrives evicts B.
+    payload = "".join(json.dumps({"id": i, "input_ids": [1, 1, 1, end], "max_new_tokens": 1})
+                      + "\n" for i, end in enumerate([1, 2, 3, 1, 4, 1, 2]))
+    subprocess.run(cmd + ["--prefix-cache-mib", "1"], input=payload, text=True,
+                   capture_output=True, check=True)
+    stats = json.loads(metrics.read_text())["trials"][0]["prefix_cache"]
+    assert (stats["queries"], stats["hits"], stats["stores"], stats["evictions"]) == (7, 2, 5, 2)
+
+    # Multiple identical requests can arrive while the sampler has a one-row buffer.
+    payload = "".join(json.dumps({"id": i, "input_ids": prefix, "max_new_tokens": 1}) + "\n"
+                      for i in range(20))
+    cmd[cmd.index("--max-seqs") + 1] = "4"
+    cmd[cmd.index("--max-batch-tokens") + 1] = "1"
+    original = subprocess.run(cmd, input=payload, text=True, capture_output=True, check=True)
+    cached = subprocess.run(cmd + ["--prefix-cache-mib", "1", "--prefix-cache-block-tokens", "1"],
+                            input=payload, text=True, capture_output=True, check=True)
+    assert sorted(cached.stdout.splitlines()) == sorted(original.stdout.splitlines())
+    assert json.loads(metrics.read_text())["trials"][0]["prefix_cache"]["hits"] >= 16
 
 
 def check_mtp_scheduler(binary, directory):
@@ -425,18 +483,18 @@ def main():
         "--binary", default=str(ROOT / "qwen35"), help="CUDA executable for --gpu-model"
     )
     args = parser.parse_args()
+    sys.path.insert(0, str(ROOT))
+    check_goodput()
     with tempfile.TemporaryDirectory() as tmp:
         command = build_worker(Path(tmp))
         check_slot_defaults(command[0], Path(tmp))
+        check_prefix_cache(command[0], Path(tmp))
         check_mtp_scheduler(command[0], Path(tmp))
         asyncio.run(check_native(command + ["--mtp-k", "3"]))
         asyncio.run(check_native(command))
         check_parity(command[0], "fixture")
         print("Native online scheduler checks passed")
         if not args.native_only:
-            import sys
-
-            sys.path.insert(0, str(ROOT))
             asyncio.run(check_http(command))
             print("HTTP serving checks passed")
     if args.gpu_model:

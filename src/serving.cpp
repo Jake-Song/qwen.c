@@ -69,6 +69,7 @@ class Worker {
                   {"draft", counters.draft_rows},
                   {"prefill", counters.prefill_rows}}},
                 {"output_tokens", counters.output_tokens},
+                {"prefix_cache", scheduler.prefix_stats()},
                 {"host_seconds",
                  {{"schedule", counters.schedule_seconds},
                   {"output", counters.output_seconds},
@@ -101,7 +102,8 @@ class Worker {
 public:
     Worker(Engine& engine, const Config& config, const Options& options)
         : engine(engine), config(config), options(options),
-          scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min) {}
+          scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min,
+                    options.prefix_cache_mib, options.prefix_cache_block_tokens) {}
     bool idle() const { return scheduler.running() == 0; }
     void add_input_time(double seconds) { counters.input_seconds += seconds; }
 
@@ -180,6 +182,7 @@ public:
         counters.schedule_seconds += seconds(start, engine_start);
 
         auto tokens = engine.step(b, nullptr);
+        scheduler.finish_prefixes(step, tokens, nullptr);
         scheduler.finish_mtp(step, tokens, nullptr, config, options.ignore_eos);
         auto output_start = Clock::now();
         counters.engine_seconds[kind] += seconds(engine_start, output_start);

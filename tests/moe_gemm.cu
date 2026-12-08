@@ -127,7 +127,7 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
         w2(size_t(experts) * hidden * mid), packed(packed_rows * hidden),
         reference_packed(packed_rows * hidden), activated(packed_rows * mid),
         reference_activated(packed_rows * mid), gateup(packed_rows * 2 * mid);
-    Buffer<int> d_counts(experts), offsets(experts + 1), ids(expert.size()), order(expert.size());
+    Buffer<int> d_counts(experts), offsets(experts + 1 + bound), ids(expert.size()), order(expert.size());
     fill<<<1024, 256>>>(x.p, x.n, 1, 1.0f);
     fill<<<1024, 256>>>(w1.p, w1.n, 2, 0.05f);
     fill<<<1024, 256>>>(w2.p, w2.n, 3, 0.05f);
@@ -140,7 +140,7 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
     d_counts.upload(counts);
     ids.upload(expert);
     order.upload(within);
-    tile_offsets<<<1, 1>>>(d_counts.p, offsets.p, experts, tile_rows);
+    tile_offsets<<<1, 32>>>(d_counts.p, offsets.p, experts, tile_rows);
     permute<<<rows * top, 128>>>(x.p, packed.p, ids.p, order.p, offsets.p, top, hidden, tile_rows);
     check(cudaMemcpy(reference_packed.p, packed.p, packed.n * sizeof(B), cudaMemcpyDeviceToDevice));
     std::vector<int> host_offsets = offsets.host();
@@ -166,10 +166,13 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
                                   CUDA_R_16BF, mid, &zero, ptrs + 5 * tiles, CUDA_R_16BF, hidden,
                                   tiles, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
     };
+    Buffer<B> packed_w1(w1.n), packed_w2(w2.n);
+    moe_gemm::Experts::pack_up(w1.p, packed_w1.p, experts, hidden, mid);
+    moe_gemm::Experts::pack_down(w2.p, packed_w2.p, experts, hidden, mid);
     auto fused = [&] {
-        moe_gemm::Experts::up<tile_rows>(packed.p, w1.p, activated.p, offsets.p, experts, bound, hidden, mid,
+        moe_gemm::Experts::up<tile_rows>(packed.p, packed_w1.p, activated.p, offsets.p, experts, bound, hidden, mid,
                               0);
-        moe_gemm::Experts::down<tile_rows>(activated.p, w2.p, packed.p, offsets.p, experts, bound, hidden, mid,
+        moe_gemm::Experts::down<tile_rows>(activated.p, packed_w2.p, packed.p, offsets.p, experts, bound, hidden, mid,
                                 0);
     };
     reference();

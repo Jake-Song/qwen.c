@@ -3,6 +3,7 @@
 #include "kernels.cuh"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <random>
 #include <stdexcept>
@@ -49,7 +50,9 @@ static void run(int dk, int dv, int kh, int vh) {
         state.p[i] = reference.p[i] = 0.15f * noise(rng);
 
     int position[slots] = {7, 0, 0, 17, 0, 3, 0, 0};
-    for (const auto& lengths : {std::vector<int>{1, 63, 64, 65, 129, 192, 137, 964},
+    bool first_batch = true;
+    for (const auto& lengths : {std::vector<int>(slots, 1),
+                                std::vector<int>{1, 63, 64, 65, 129, 192, 137, 964},
                                 std::vector<int>{1, 65, 1, 63, 128, 64, 37, 1},
                                 std::vector<int>(slots, 1), std::vector<int>(slots, 64)}) {
         if (lengths[1] == 65)
@@ -121,13 +124,21 @@ static void run(int dk, int dv, int kh, int vh) {
         recurrent(seg.p, slots, want.p, reference.p);
         if (!plan.runs.empty()) {
             delta_chunk::forward(plan, runs.p, starts.p, factors.p, qk.p, values.p, gates.p,
-                                 state.p, got.p, kh, vh, dk, dv);
+                                 state.p, got.p, kh, vh, dk, dv, 0);
             recurrent(small.p, plan.recurrent.size(), got.p, state.p);
+        } else if (dk == 128 && dv % 16 == 0 && n == slots) {
+            kernels::delta_decode128<<<dim3(dv / 16, vh, slots), 128>>>(
+                qk.p, values.p, gates.p, state.p, got.p, seg.p, kh, vh, dv, channels);
         } else {
             recurrent(seg.p, slots, got.p, state.p);
         }
         check(cudaGetLastError());
         check(cudaDeviceSynchronize());
+        if (first_batch && dk == 128 &&
+            (std::memcmp(state.p, reference.p, nstate * sizeof(float)) ||
+             std::memcmp(got.p, want.p, size_t(n) * vw * sizeof(kernels::B))))
+            throw std::runtime_error("vectorized decode differs from the original reduction");
+        first_batch = false;
         std::printf("dk=%d dv=%d kh=%d vh=%d rows=%d chunks=%zu", dk, dv, kh, vh, n,
                     plan.starts.size());
         compare("output", got.p, want.p, size_t(n) * vw, 0.0005);
@@ -136,8 +147,40 @@ static void run(int dk, int dv, int kh, int vh) {
     }
 }
 
+static void check_head_norms() {
+    constexpr int n = 3, kh = 3, vh = 6, width = 128, kw = kh * width, vw = vh * width;
+    constexpr int channels = 2 * kw + vw, pitch = channels + vw + 2 * vh;
+    Buffer<kernels::B> data(n * channels), proj(n * pitch), expected(n * vw), actual(n * vw);
+    Buffer<float> alog(vh), bias(vh), weight(width), qk1(n * 2 * kw), qk2(n * 2 * kw);
+    Buffer<float2> gates1(n * vh), gates2(n * vh);
+    std::mt19937 rng(127);
+    std::uniform_real_distribution<float> noise(-2, 2);
+    for (int i = 0; i < n * channels; ++i) data.p[i] = noise(rng);
+    for (int i = 0; i < n * pitch; ++i) proj.p[i] = noise(rng);
+    for (int i = 0; i < n * vw; ++i) actual.p[i] = expected.p[i] = noise(rng);
+    for (int i = 0; i < vh; ++i) {
+        alog.p[i] = noise(rng);
+        bias.p[i] = noise(rng);
+    }
+    for (int i = 0; i < width; ++i) weight.p[i] = noise(rng);
+    kernels::delta_inputs<<<dim3(n, kh), 256>>>(data.p, proj.p, alog.p, bias.p, qk1.p, gates1.p,
+                                                kh, vh, width, vw, channels, pitch);
+    kernels::delta_inputs128<<<(n * kh + 3) / 4, 128>>>(data.p, proj.p, alog.p, bias.p, qk2.p,
+                                                        gates2.p, n, kh, vh, width, vw, channels, pitch);
+    kernels::gated_norm<<<dim3(n, vh), 256>>>(expected.p, proj.p, weight.p, vh, width, pitch,
+                                               channels, 1e-6f);
+    kernels::gated_norm128<<<(n * vh + 3) / 4, 128>>>(actual.p, proj.p, weight.p, n, vh, pitch,
+                                                       channels, 1e-6f);
+    check(cudaDeviceSynchronize());
+    if (std::memcmp(qk1.p, qk2.p, n * 2 * kw * sizeof(float)) ||
+        std::memcmp(gates1.p, gates2.p, n * vh * sizeof(float2)) ||
+        std::memcmp(expected.p, actual.p, n * vw * sizeof(kernels::B)))
+        throw std::runtime_error("128-wide head normalization changed");
+}
+
 int main() {
     try {
+        check_head_norms();
         run(32, 32, 2, 4);
         run(128, 128, 2, 4);
         run(256, 48, 2, 2);

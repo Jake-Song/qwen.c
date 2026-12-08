@@ -52,6 +52,10 @@ struct GraphStats {
     double capture_seconds = 0;
 };
 
+// A snapshot holds the model state after a prompt prefix. The engine owns its storage format.
+using PrefixState = std::shared_ptr<unsigned char>;
+using PrefixHidden = std::shared_ptr<const std::vector<uint16_t>>;
+
 class Engine {
     struct Impl;
     std::unique_ptr<Impl> impl;
@@ -67,6 +71,14 @@ public:
            int cuda_graphs = 0, int mixed_graph_buckets = 0);
     ~Engine();
     void map_pages(int slot, const std::vector<int>& pages);
+    size_t prefix_bytes(int tokens) const;
+    PrefixState save_prefix(int slot, const std::vector<int>& pages, int tokens);
+    void restore_prefix(const PrefixState&, int slot, const std::vector<int>& pages, int tokens);
+    void copy_prefix(int src_slot, const std::vector<int>& src_pages, int dst_slot,
+                     const std::vector<int>& dst_pages, int tokens);
+    PrefixHidden prefix_hidden(int row) const;
+    std::vector<int> sample_prefixes(const std::vector<PrefixHidden>&, const std::vector<Sample>&,
+                                     std::vector<float>* logits);
     std::vector<int> step(const Batch&, std::vector<float>* logits,
                           std::vector<MoeLayerProfile>* profile = nullptr,
                           StepPhases* phases = nullptr);

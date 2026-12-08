@@ -172,6 +172,8 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 - `--longest-output-first`는 큐 전체를 알고 있는 오프라인 배치에서 최대 출력 토큰이 큰 요청부터 실행합니다. 동일한 출력 상한의 요청은 제출 순서를 따릅니다.
 - `--max-batch-tokens N`은 한 스텝에서 처리할 입력·검증 행의 총 상한입니다. 기본값은 2,048입니다.
 - `--prefill-batch-min N`은 디코드가 진행 중일 때 대기 중인 프리필을 묶습니다. 입력이 N행보다 적으면 최대 두 스텝 기다리며, 옵션을 생략하면 바로 처리합니다.
+- `--prefix-cache-mib N`은 MTP를 끈 서버에서 프롬프트 상태 캐시의 호스트 저장 한도를 MiB로 지정합니다. 기본값은 0입니다. 같은 토큰 접두사가 다시 들어오면 KV, Gated DeltaNet의 FP32 상태와 합성곱 이력을 복원합니다. 전체 프롬프트가 일치하면 저장한 마지막 은닉 상태로 출력 로짓과 샘플을 새로 계산합니다. GPU에 자리가 있으면 복사본을 두고, 새 요청에 슬롯이나 페이지가 필요하면 회수합니다.
+- `--prefix-cache-block-tokens N`은 저장할 접두사의 끝을 N토큰 단위로 정합니다. 기본값 1에서는 프롬프트 끝의 상태를 저장합니다. N이 더 크면 마지막 N토큰 경계의 상태를 저장하고 나머지 입력을 처리합니다. `/metrics`의 `qwen_prefix_cache_hit_tokens_total`과 `qwen_prefix_cache_query_tokens_total`의 증가량으로 측정 구간의 토큰 적중률을 계산할 수 있습니다.
 - `--max-seqs N`은 CLI, 서버, 벤치마크에서 동시에 사용할 요청 슬롯의 상한입니다. 기본값은 FlashAttention 2에서 106, 기존 어텐션 경로에서 80입니다. `--profile-moe`는 80요청 디코드를 측정하므로 기본값이 80입니다.
 - `--repeat N`으로 워밍업 후 측정 횟수를 지정합니다. 기본값은 처리량 측정 3회, 프로파일링 1회입니다.
 - `--mtp-k K`를 켜면 결과의 `mtp`에 초안 위치별 제안 수, 앞선 초안이 모두 채택되어 비교한 수, 채택 수를 기록합니다. 한 라운드에서 함께 반환한 토큰끼리의 네이티브 ITL은 0입니다.
@@ -185,6 +187,8 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 ```sh
 python tools/benchmark_serving.py --model qwen35 --requests 32 --concurrency 8 --rate 4
 ```
+
+결과의 `goodput`은 첫 텍스트가 1초 이내에 도착하고 이후 평균 출력 시간이 토큰당 50 ms 이하인 정상 완료 요청으로 계산합니다. 통과한 요청 수와 출력 토큰 수를 첫 발송부터 마지막 종료까지의 시간으로 나눕니다. 거절과 스트림 오류도 충족률의 분모에 포함합니다. [요청별 판정식](benchmarks/a100-http-vllm-comparison-plan.md#대화형-요청의-goodput-기준안)
 
 짧은 요청 17개와 긴 요청 3개가 섞인 고정 목록을 반복하려면 다음과 같이 실행합니다. `--metrics-url`을 주면 실행 전후의 Prometheus 히스토그램 차이로 네이티브 대기 시간, 서버 첫 토큰 지연, 토큰 간 지연을 집계합니다. 이 지표는 해당 서버의 전체 요청을 포함하므로 전용 서버에서 측정합니다.
 

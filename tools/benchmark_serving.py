@@ -26,6 +26,7 @@ class Observation:
     prompt_tokens: int = 0
     output_tokens: int = 0
     elapsed_ms: float = 0
+    finish_reason: str | None = None
 
 
 def generate(url, model, case, scheduled, timeout):
@@ -41,7 +42,6 @@ def generate(url, model, case, scheduled, timeout):
     started = time.perf_counter()
     result = Observation(case["group"], started, (started - scheduled) * 1000)
     usage = None
-    finished = False
     try:
         with urlopen(request, timeout=timeout) as response:
             result.status = response.status
@@ -50,7 +50,7 @@ def generate(url, model, case, scheduled, timeout):
                     continue
                 data = raw[5:].strip()
                 if data == b"[DONE]":
-                    if not finished or usage is None:
+                    if result.finish_reason is None or usage is None:
                         raise ValueError("incomplete_stream")
                     result.prompt_tokens = usage["prompt_tokens"]
                     result.output_tokens = usage["completion_tokens"]
@@ -63,7 +63,7 @@ def generate(url, model, case, scheduled, timeout):
                     if choice["delta"].get("content"):
                         result.arrivals.append((time.perf_counter() - started) * 1000)
                     if choice.get("finish_reason") is not None:
-                        finished = True
+                        result.finish_reason = choice["finish_reason"]
                 if chunk.get("usage"):
                     usage = chunk["usage"]
             else:
@@ -92,6 +92,35 @@ def percentiles(values):
         high = math.ceil(index)
         result[f"p{p}"] = round(values[low] + (values[high] - values[low]) * (index - low), 3)
     return result
+
+
+TTFT_SLO_MS = 1000
+TPOT_SLO_MS = 50
+SLO_PASS_FRACTION = 0.95
+
+
+def meets_slo(status, error, finish_reason, first_content_ms, elapsed_ms, output_tokens):
+    if status != 200 or error is not None or finish_reason not in ("stop", "length"):
+        return False
+    if first_content_ms is None or first_content_ms > TTFT_SLO_MS or output_tokens < 1:
+        return False
+    return output_tokens == 1 or elapsed_ms - first_content_ms <= (output_tokens - 1) * TPOT_SLO_MS
+
+
+def goodput(rows, seconds):
+    passed = [
+        r for r in rows
+        if meets_slo(r.status, r.error, r.finish_reason, r.arrivals[0] if r.arrivals else None,
+                     r.elapsed_ms, r.output_tokens)
+    ]
+    tokens = sum(r.output_tokens for r in passed)
+    return {
+        "passed_requests": len(passed),
+        "passed_output_tokens": tokens,
+        "fraction_of_submitted": len(passed) / len(rows),
+        "requests_per_second": round(len(passed) / seconds, 3),
+        "output_tokens_per_second": round(tokens / seconds, 2),
+    }
 
 
 def summarize(rows):
@@ -329,6 +358,7 @@ def measure(base_url, model, cases, requests, concurrency, rate, timeout, metric
         rows = [future.result() for future in pending]
     seconds = time.perf_counter() - start
     result = summarize(rows)
+    achieved = goodput(rows, seconds)
     send_span = max(r.sent for r in rows) - min(r.sent for r in rows)
     result.update(
         {
@@ -337,12 +367,22 @@ def measure(base_url, model, cases, requests, concurrency, rate, timeout, metric
             "dispatch_rps": round((len(rows) - 1) / send_span, 3) if send_span else None,
             "elapsed_seconds": round(seconds, 3),
             "output_tokens_per_second": round(result["output_tokens"] / seconds, 2),
+            "slo": {
+                "max_first_content_ms": TTFT_SLO_MS,
+                "max_mean_tpot_ms": TPOT_SLO_MS,
+                "min_pass_fraction": SLO_PASS_FRACTION,
+                "met_this_run": achieved["fraction_of_submitted"] >= SLO_PASS_FRACTION,
+            },
+            "goodput": achieved,
         }
     )
     groups = defaultdict(list)
     for row in rows:
         groups[row.group].append(row)
-    result["groups"] = {group: summarize(items) for group, items in groups.items()}
+    result["groups"] = {
+        group: {**summarize(items), "goodput": goodput(items, seconds)}
+        for group, items in groups.items()
+    }
     if before is not None:
         result["server"] = server_delta(before, metrics_snapshot(metrics_url, timeout))
     return result

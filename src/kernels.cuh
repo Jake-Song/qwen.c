@@ -596,6 +596,67 @@ __global__ void delta_inputs(const B* values, const B* proj, const float* alog, 
     }
 }
 
+// A warp handles a whole 128-element head. Preserve block_sum's group-of-32
+// reduction order so that the normalized FP32 keys and queries are unchanged.
+__device__ inline float sum_squares_128(const float (&v)[4]) {
+    const float a = warp_sum(v[0] * v[0]), b = warp_sum(v[1] * v[1]);
+    const float c = warp_sum(v[2] * v[2]), d = warp_sum(v[3] * v[3]);
+    return (a + c) + (b + d);
+}
+
+__global__ void delta_inputs128(const B* values, const B* proj, const float* alog,
+                                const float* bias, float* qk, float2* gates, int rows,
+                                int kh, int vh, int dk, int vw, int channels, int pitch) {
+    const int idx = blockIdx.x * 4 + threadIdx.x / 32;
+    if (idx >= rows * kh)
+        return;
+    const int r = idx / kh, h = idx % kh, lane = threadIdx.x % 32, kw = kh * 128;
+    const B* src = values + size_t(r) * channels + h * 128;
+    float q[4], k[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        q[i] = f(src[lane + i * 32]);
+        k[i] = f(src[kw + lane + i * 32]);
+    }
+    // The generic kernel evaluates this scale at runtime. Constant folding
+    // rsqrtf(128.0f) rounds differently on SM80.
+    const float qs = rsqrtf(sum_squares_128(q) + 1e-6f) * rsqrtf(float(dk));
+    const float ks = rsqrtf(sum_squares_128(k) + 1e-6f);
+    float* dest = qk + size_t(r) * 2 * kw + h * 128;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        dest[lane + i * 32] = q[i] * qs;
+        dest[kw + lane + i * 32] = k[i] * ks;
+    }
+    for (int vhead = h + kh * lane; vhead < vh; vhead += 32 * kh) {
+        const B* b = proj + size_t(r) * pitch + channels + vw;
+        const float a = f(b[vh + vhead]) + bias[vhead];
+        const float softplus = fmaxf(a, 0) + log1pf(expf(-fabsf(a)));
+        gates[size_t(r) * vh + vhead] =
+            make_float2(expf(-expf(alog[vhead]) * softplus), rounded(sigmoid(f(b[vhead]))));
+    }
+}
+
+__global__ void gated_norm128(B* values, const B* proj, const float* weight, int rows,
+                              int vh, int pitch, int channels, float eps) {
+    const int idx = blockIdx.x * 4 + threadIdx.x / 32;
+    if (idx >= rows * vh)
+        return;
+    const int lane = threadIdx.x % 32;
+    B* out = values + size_t(idx) * 128;
+    const B* gate = proj + size_t(idx / vh) * pitch + channels + (idx % vh) * 128;
+    float x[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+        x[i] = f(out[32 * i + lane]);
+    const float scale = rsqrtf(sum_squares_128(x) / 128 + eps);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int j = 32 * i + lane;
+        out[j] = bf(rounded(x[i] * scale) * weight[j] * silu(f(gate[j])));
+    }
+}
+
 // Keep one value column of S in a warp's registers through a prompt chunk.
 // State storage is transposed so consecutive lanes access consecutive keys.
 template <int words, bool verify = false>
@@ -698,6 +759,63 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
     for (int j = 0; j < words; ++j)
         if (lane + 32 * j < dk)
             column[lane + 32 * j] = memory[j];
+}
+
+// One subgroup of eight lanes owns a 128-key state column. Each vector component
+// accumulates the same four keys as one lane of delta_scan<4>. The last two stages
+// of its 32-lane reduction are additions between components within the lane.
+struct alignas(16) DeltaKeys4 {
+    float x[4];
+};
+
+__device__ inline float delta_sum_128(DeltaKeys4 partial) {
+    for (int step = 4; step; step /= 2) {
+#pragma unroll
+        for (int e = 0; e < 4; ++e)
+            partial.x[e] += __shfl_xor_sync(0xffffffff, partial.x[e], step, 8);
+    }
+    return (partial.x[0] + partial.x[2]) + (partial.x[1] + partial.x[3]);
+}
+
+__global__ void delta_decode128(const float* qk, const B* values, const float2* gates,
+                                float* state, B* out, const Segment* segments, int kh, int vh,
+                                int dv, int channels) {
+    const int lane = threadIdx.x % 8, v = blockIdx.x * 16 + threadIdx.x / 8, h = blockIdx.y;
+    const Segment s = segments[blockIdx.z];
+    const int kw = kh * 128;
+    const float* q = qk + size_t(s.first) * 2 * kw + (h / (vh / kh)) * 128;
+    auto* column = reinterpret_cast<DeltaKeys4*>(
+        state + ((size_t(s.slot) * vh + h) * dv + v) * 128);
+    const float2 gate = gates[size_t(s.first) * vh + h];
+    DeltaKeys4 memory[4], keys[4], predicted{};
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int i = j * 8 + lane;
+        keys[j] = reinterpret_cast<const DeltaKeys4*>(q + kw)[i];
+        memory[j] = s.position ? column[i] : DeltaKeys4{};
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            memory[j].x[e] *= gate.x;
+            predicted.x[e] = fmaf(memory[j].x[e], keys[j].x[e], predicted.x[e]);
+        }
+    }
+    const float value = f(values[size_t(s.first) * channels + 2 * kw + h * dv + v]);
+    const float change = (value - delta_sum_128(predicted)) * gate.y;
+    DeltaKeys4 y{};
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int i = j * 8 + lane;
+        const auto queries = reinterpret_cast<const DeltaKeys4*>(q)[i];
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            memory[j].x[e] = fmaf(change, keys[j].x[e], memory[j].x[e]);
+            y.x[e] = fmaf(memory[j].x[e], queries.x[e], y.x[e]);
+        }
+        column[i] = memory[j];
+    }
+    const float result = delta_sum_128(y);
+    if (!lane)
+        out[(size_t(s.first) * vh + h) * dv + v] = bf(result);
 }
 
 __global__ void gated_norm(B* values, const B* proj, const float* weight, int vh, int dv, int pitch,
@@ -818,14 +936,27 @@ __global__ void route_256_top8(const B* proj, int pitch, int rows, int* counts, 
 constexpr int moe_tile_rows = 16, moe_wide_tile_rows = 32;
 
 __global__ void tile_offsets(const int* counts, int* offsets, int experts, int tile_rows) {
+    const int lane = threadIdx.x;
     int total = 0;
-
-    for (int e = 0; e < experts; ++e) {
-        offsets[e] = total;
-        total += (counts[e] + tile_rows - 1) / tile_rows;
+    for (int base = 0; base < experts; base += 32) {
+        int e = base + lane;
+        int tiles = e < experts ? (counts[e] + tile_rows - 1) / tile_rows : 0;
+        int sum = tiles;
+        for (int delta = 1; delta < 32; delta *= 2) {
+            int prev = __shfl_up_sync(0xffffffff, sum, delta);
+            if (lane >= delta)
+                sum += prev;
+        }
+        if (e < experts) {
+            const int first = total + sum - tiles;
+            offsets[e] = first;
+            for (int t = 0; t < tiles; ++t)
+                offsets[experts + 1 + first + t] = e;
+        }
+        total += __shfl_sync(0xffffffff, sum, 31);
     }
-
-    offsets[experts] = total;
+    if (!lane)
+        offsets[experts] = total;
 }
 __global__ void permute(const B* x, B* packed, const int* ids, int* within, const int* offsets,
                         int top, int hidden, int tile_rows) {

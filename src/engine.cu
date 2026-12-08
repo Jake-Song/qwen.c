@@ -513,6 +513,23 @@ struct Engine::Impl {
                 l.expert_up = reader.matrices({p + "experts.gate_up_proj"});
                 l.expert_down = reader.matrices({p + "experts.down_proj"});
             }
+            // Bound transient device memory during loading to a small group of experts.
+            const int group_size = std::min(c.experts, 8);
+            const size_t down_stride = size_t(c.hidden) * c.intermediate;
+            Device<B> scratch;
+            scratch.allocate(group_size * 2 * down_stride);
+            for (int first = 0; first < c.experts; first += group_size) {
+                const int count = std::min(group_size, c.experts - first);
+                B* up = l.expert_up.p + first * 2 * down_stride;
+                B* down = l.expert_down.p + first * down_stride;
+                moe_gemm::Experts::pack_up(up, scratch.p, count, c.hidden, c.intermediate);
+                CUDA(cudaMemcpyAsync(up, scratch.p, count * 2 * down_stride * sizeof(B),
+                                     cudaMemcpyDeviceToDevice));
+                moe_gemm::Experts::pack_down(down, scratch.p, count, c.hidden, c.intermediate);
+                CUDA(cudaMemcpyAsync(down, scratch.p, count * down_stride * sizeof(B),
+                                     cudaMemcpyDeviceToDevice));
+            }
+            CUDA(cudaStreamSynchronize(nullptr));
         };
         for (size_t i = 0; i < layers.size(); ++i)
             load_layer(layers[i], base + "layers." + std::to_string(i) + ".", c.full[i], false);
@@ -548,7 +565,7 @@ struct Engine::Impl {
         int max_outputs = std::min(max_rows, max_seqs * (1 + mtp_depth));
         samples.allocate(max_outputs);
         counts.allocate(c.experts);
-        offsets.allocate(c.experts + 1);
+        offsets.allocate(c.experts + 1 + tile_bound(max_rows, c.top, c.experts, moe_tile_rows));
         x.allocate(r * c.hidden);
         normed.allocate(r * c.hidden);
         branch.allocate(r * c.hidden);
@@ -671,9 +688,14 @@ struct Engine::Impl {
                 proj.p, l.conv.p, l.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
                 l.conv_journal.p, draft_depth, conv_tile_device.p);
         }
-        delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p,
-                                                    gates.p, c.key_heads, c.value_heads, c.dk,
-                                                    c.vwidth(), c.channels(), pitch);
+        if (c.dk == 128)
+            delta_inputs128<<<ceildiv(n * c.key_heads, 4), 128, 0, stream>>>(
+                work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, n, c.key_heads,
+                c.value_heads, c.dk, c.vwidth(), c.channels(), pitch);
+        else
+            delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(
+                work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads,
+                c.value_heads, c.dk, c.vwidth(), c.channels(), pitch);
         const Segment* recurrent = segments.p;
         if (!delta_plan.runs.empty()) {
             auto* factors = reinterpret_cast<delta_chunk::Factors*>(gateup.p);
@@ -685,7 +707,11 @@ struct Engine::Impl {
         }
         if (ns) {
             dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
-            if (c.dk <= 128)
+            if (!verify && c.dk == 128 && c.dv % 16 == 0 && n == ns)
+                delta_decode128<<<dim3(c.dv / 16, c.value_heads, ns), 128, 0, stream>>>(
+                    delta_qk.p, work.p, gates.p, l.state.p, context.p, recurrent, c.key_heads,
+                    c.value_heads, c.dv, c.channels());
+            else if (c.dk <= 128)
                 delta_scan<4, verify><<<grid, 128, 0, stream>>>(
                     delta_qk.p, work.p, gates.p, l.state.p, context.p, recurrent, c.key_heads,
                     c.value_heads, c.dk, c.dv, c.channels(), l.state_changes.p,
@@ -697,9 +723,13 @@ struct Engine::Impl {
                     l.state_factors.p, draft_depth);
         }
 
-        gated_norm<<<dim3(n, c.value_heads), 256, 0, stream>>>(context.p, proj.p, l.gated_norm_weight.p,
-                                                    c.value_heads, c.dv, pitch, c.channels(),
-                                                    c.eps);
+        if (c.dv == 128)
+            gated_norm128<<<ceildiv(n * c.value_heads, 4), 128, 0, stream>>>(
+                context.p, proj.p, l.gated_norm_weight.p, n, c.value_heads, pitch, c.channels(), c.eps);
+        else
+            gated_norm<<<dim3(n, c.value_heads), 256, 0, stream>>>(
+                context.p, proj.p, l.gated_norm_weight.p, c.value_heads, c.dv,
+                pitch, c.channels(), c.eps);
         blas.linear(context.p, l.output_proj.p, branch.p, n, c.vwidth(), c.hidden);
     }
     // Group the rows into query tiles, single rows first and each kind longest first, then split
@@ -943,7 +973,7 @@ struct Engine::Impl {
                 (*events)[i].record(stream);
         };
         mark(0);
-        tile_offsets<<<1, 1, 0, stream>>>(counts.p, offsets.p, c.experts, tile_rows);
+        tile_offsets<<<1, 32, 0, stream>>>(counts.p, offsets.p, c.experts, tile_rows);
         permute<<<n * c.top, 128, 0, stream>>>(normed.p, packed.p, expert.p, order.p, offsets.p,
                                                c.top, c.hidden, tile_rows);
         mark(1);
@@ -993,6 +1023,10 @@ struct Engine::Impl {
     void layer_input(Layer& l, int n);
     void layer_output(Layer& l, int n, Event* mixer_end = nullptr, MoeLayerProfile* profile = nullptr);
     void forward_head(int n, int outputs);
+    std::vector<int> read_samples(int outputs, std::vector<float>* dump);
+    void transfer_prefix(unsigned char* host, int slot, const std::vector<int>& pages,
+                         int tokens, bool restore, int target_slot = -1,
+                         const std::vector<int>* target_pages = nullptr);
     void forward_draft(int n, int count, bool from_target);
     std::vector<long long> graph_key(std::initializer_list<long long> head) const;
 };
@@ -1004,6 +1038,86 @@ Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, doubl
                                   recurrent_delta, mtp_depth, cuda_graphs, mixed_graph_buckets)),
       slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group) {}
 Engine::~Engine() = default;
+size_t Engine::prefix_bytes(int tokens) const {
+    const auto& c = impl->c;
+    const size_t full = std::count(c.full.begin(), c.full.end(), true);
+    const size_t state = size_t(c.value_heads) * c.dv * c.dk * sizeof(float);
+    const size_t history = size_t(c.conv - 1) * c.channels() * sizeof(B);
+    return full * tokens * 2 * c.kvwidth() * sizeof(B) + (c.full.size() - full) * (state + history)
+           + c.hidden * sizeof(B);
+}
+
+void Engine::Impl::transfer_prefix(unsigned char* host, int slot, const std::vector<int>& pages,
+                                   int tokens, bool restore, int target_slot,
+                                   const std::vector<int>* target_pages) {
+    const size_t state = size_t(c.value_heads) * c.dv * c.dk;
+    const size_t history = size_t(c.conv - 1) * c.channels();
+    const size_t kv = 2 * size_t(c.kvwidth());
+    auto copy = [&](void* device, void* target, size_t bytes) {
+        if (target) {
+            CUDA(cudaMemcpyAsync(target, device, bytes, cudaMemcpyDeviceToDevice, stream));
+            return;
+        }
+        if (restore)
+            CUDA(cudaMemcpyAsync(device, host, bytes, cudaMemcpyHostToDevice, stream));
+        else
+            CUDA(cudaMemcpyAsync(host, device, bytes, cudaMemcpyDeviceToHost, stream));
+        host += bytes;
+    };
+    for (size_t layer = 0; layer < layers.size(); ++layer) {
+        auto& l = layers[layer];
+        if (!c.full[layer]) {
+            copy(l.state.p + slot * state, target_pages ? l.state.p + target_slot * state : nullptr,
+                 state * sizeof(float));
+            copy(l.history.p + slot * history, target_pages ? l.history.p + target_slot * history : nullptr,
+                 history * sizeof(B));
+            continue;
+        }
+        // Copy only initialized KV positions. Consecutive physical pages form one transfer.
+        const int count = ceildiv(tokens, page_size);
+        for (int first = 0; first < count;) {
+            int end = first + 1;
+            while (end < count && pages.at(end) == pages[first] + end - first &&
+                   (!target_pages || target_pages->at(end) == target_pages->at(first) + end - first))
+                ++end;
+            const int rows = std::min(tokens, end * page_size) - first * page_size;
+            B* target = target_pages ? l.kv.p + size_t(target_pages->at(first)) * page_size * kv : nullptr;
+            copy(l.kv.p + size_t(pages.at(first)) * page_size * kv, target, rows * kv * sizeof(B));
+            first = end;
+        }
+    }
+    CUDA(cudaStreamSynchronize(stream));
+}
+
+PrefixState Engine::save_prefix(int slot, const std::vector<int>& pages, int tokens) {
+    const size_t bytes = prefix_bytes(tokens) - impl->c.hidden * sizeof(B);
+    unsigned char* host = nullptr;
+    const auto result = cudaMallocHost(&host, bytes);
+    PrefixState state;
+    if (result == cudaSuccess)
+        state = PrefixState(host, [](unsigned char* p) { cudaFreeHost(p); });
+    else if (result == cudaErrorMemoryAllocation) {
+        cudaGetLastError();
+        state = PrefixState(new (std::nothrow) unsigned char[bytes],
+                            std::default_delete<unsigned char[]>());
+    } else {
+        check(result, "allocate prompt snapshot");
+    }
+    if (state)
+        impl->transfer_prefix(state.get(), slot, pages, tokens, false);
+    return state;
+}
+
+void Engine::restore_prefix(const PrefixState& state, int slot, const std::vector<int>& pages,
+                            int tokens) {
+    impl->transfer_prefix(state.get(), slot, pages, tokens, true);
+}
+
+void Engine::copy_prefix(int src_slot, const std::vector<int>& src_pages, int dst_slot,
+                         const std::vector<int>& dst_pages, int tokens) {
+    impl->transfer_prefix(nullptr, src_slot, src_pages, tokens, false, dst_slot, &dst_pages);
+}
+
 size_t Engine::used_memory() const {
     size_t free, total;
     CUDA(cudaMemGetInfo(&free, &total));
@@ -1187,11 +1301,61 @@ std::vector<long long> Engine::Impl::graph_key(std::initializer_list<long long> 
     return key;
 }
 
+std::vector<int> Engine::Impl::read_samples(int outputs, std::vector<float>* dump) {
+    std::vector<int> result(outputs);
+
+    if (outputs) {
+        CUDA(cudaMemcpy(result.data(), sampled.p, outputs * sizeof(int), cudaMemcpyDeviceToHost));
+
+        if (dump) {
+            size_t count = size_t(outputs) * c.vocab;
+            std::vector<B> host(count);
+            CUDA(cudaMemcpy(host.data(), logits.p, count * sizeof(B), cudaMemcpyDeviceToHost));
+            dump->resize(count);
+
+            for (size_t i = 0; i < count; ++i)
+                (*dump)[i] = __bfloat162float(host[i]);
+        }
+    } else {
+        CUDA(cudaStreamSynchronize(stream));
+    }
+
+    CUDA(cudaGetLastError());
+    return result;
+}
+
+PrefixHidden Engine::prefix_hidden(int row) const {
+    auto& e = *impl;
+    auto hidden = std::make_shared<std::vector<uint16_t>>(e.c.hidden);
+    CUDA(cudaMemcpy(hidden->data(), e.x.p + size_t(row) * e.c.hidden,
+                    hidden->size() * sizeof(B), cudaMemcpyDeviceToHost));
+    return hidden;
+}
+
+std::vector<int> Engine::sample_prefixes(const std::vector<PrefixHidden>& hidden,
+                                          const std::vector<Sample>& samples,
+                                          std::vector<float>* dump) {
+    auto& e = *impl;
+    const int count = int(hidden.size());
+    const size_t width = e.c.hidden;
+    std::vector<uint16_t> input;
+    input.reserve(size_t(count) * width);
+    for (const auto& h : hidden)
+        input.insert(input.end(), h->begin(), h->end());
+    CUDA(cudaMemcpy(e.x.p, input.data(), input.size() * sizeof(B), cudaMemcpyHostToDevice));
+    e.samples.upload(samples.data(), count);
+    norm<<<count, 256, 0, e.stream>>>(e.x.p, e.final_norm.p, e.normed.p, e.c.hidden, e.c.eps);
+    e.sample_hidden(count);
+    return e.read_samples(count, dump);
+}
+
 std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
                               std::vector<MoeLayerProfile>* profile, StepPhases* phases) {
     auto& e = *impl;
     auto& c = e.c;
     int n = b.rows.size(), ns = b.segments.size(), outputs = b.samples.size();
+    if (!n)
+        return {};
 
     if (profile) {
         if (!b.is_decode80())
@@ -1243,36 +1407,18 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
         phases->head_ms = marks[1 + 2 * layer_count].until(marks[2 + 2 * layer_count]);
         phases->enqueue_ms =
             std::chrono::duration<float, std::milli>(issue_end - issue_start).count();
-    } else if (!profile && e.mixed_rows.enabled() && b.decode_rows > 0 && b.decode_rows < n) {
+    } else if (!profile && e.mixed_rows.enabled() && n != ns && b.decode_rows > 0 && b.decode_rows < n) {
         e.forward_mixed(n, ns, outputs, verify);
-    } else if (profile || b.decode_rows != n || !e.delta_plan.runs.empty()) {
-        // Prompt rows make nearly every step's shape new; they run directly.
+    } else if (profile || n != ns || !e.delta_plan.runs.empty()) {
+        // Multi-token prompt segments generally introduce a new shape.
         e.forward(n, ns, outputs, verify, nullptr, profile);
     } else {
+        // A one-token prefix remainder has the same launch shapes as a decode row.
         e.graphs.run(e.stream, e.graph_key({0, n, ns, outputs, verify}),
                      [&] { e.forward(n, ns, outputs, verify, nullptr, nullptr); });
     }
 
-    std::vector<int> result(outputs);
-
-    if (outputs) {
-        CUDA(cudaMemcpy(result.data(), e.sampled.p, outputs * sizeof(int), cudaMemcpyDeviceToHost));
-
-        if (dump) {
-            size_t count = size_t(outputs) * c.vocab;
-            std::vector<B> host(count);
-            CUDA(cudaMemcpy(host.data(), e.logits.p, count * sizeof(B), cudaMemcpyDeviceToHost));
-            dump->resize(count);
-
-            for (size_t i = 0; i < count; ++i)
-                (*dump)[i] = __bfloat162float(host[i]);
-        }
-    } else {
-        CUDA(cudaStreamSynchronize(e.stream));
-    }
-
-    CUDA(cudaGetLastError());
-    return result;
+    return e.read_samples(outputs, dump);
 }
 
 std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,

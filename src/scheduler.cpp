@@ -70,10 +70,12 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
     return nullptr;
 }
 
-Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min)
+Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min,
+                     int prefix_cache_mib, int prefix_cache_block_tokens)
     : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth), prefill_batch_min(prefill_batch_min),
       slots(engine.slots),
-      blocks(engine.pages / engine.page_group), proposed(std::max(3, mtp_depth)),
+      blocks(engine.pages / engine.page_group), cache_budget(size_t(prefix_cache_mib) << 20),
+      cache_block(prefix_cache_block_tokens), proposed(std::max(3, mtp_depth)),
       accepted(proposed.size()), eligible(proposed.size()) {
     std::iota(slots.rbegin(), slots.rend(), 0);
     std::iota(blocks.rbegin(), blocks.rend(), 0);
@@ -89,29 +91,156 @@ int Scheduler::required_blocks(const Request& r) const {
 }
 
 bool Scheduler::can_admit(const Request& r) const {
-    return !slots.empty() && required_blocks(r) <= int(blocks.size());
+    return free_slots() && required_blocks(r) <= int(blocks.size()) + resident_blocks;
 }
 
-void Scheduler::admit(Request r, int index) {
-    const int needed = required_blocks(r), group = engine.page_group;
-    const int slot = slots.back();
+std::vector<int> Scheduler::take_pages(int needed) {
+    const int group = engine.page_group;
     std::vector<int> reserved;
-
+    reserved.reserve(size_t(needed) * group);
     for (auto it = blocks.end() - needed; it != blocks.end(); ++it)
         for (int i = 0; i < group; ++i)
             reserved.push_back(*it * group + i);
 
+    blocks.resize(blocks.size() - needed);
+    return reserved;
+}
+
+void Scheduler::return_pages(const std::vector<int>& pages) {
+    for (size_t i = 0; i < pages.size(); i += engine.page_group)
+        blocks.push_back(pages[i] / engine.page_group);
+}
+
+void Scheduler::make_resident(CachedPrefix& entry, const Sequence& seq) {
+    const int block = page_size * engine.page_group;
+    const int needed = (int(entry.tokens.size()) + block - 1) / block;
+    if (slots.empty() || needed > int(blocks.size()))
+        return;
+    entry.pages = take_pages(needed);
+    entry.slot = slots.back();
+    slots.pop_back();
+    engine.copy_prefix(seq.slot, seq.pages, entry.slot, entry.pages, int(entry.tokens.size()));
+    ++resident_slots;
+    resident_blocks += needed;
+}
+
+void Scheduler::drop_resident(CachedPrefix& entry) {
+    if (entry.slot < 0)
+        return;
+    slots.push_back(entry.slot);
+    return_pages(entry.pages);
+    --resident_slots;
+    resident_blocks -= int(entry.pages.size()) / engine.page_group;
+    entry.pages.clear();
+    entry.slot = -1;
+}
+
+void Scheduler::admit(Request r, int index) {
+    const int needed = required_blocks(r);
+    if (!can_admit(r))
+        throw std::logic_error("insufficient request slots or KV pages for admission");
+    // Snapshots can occupy idle slots and pages. Live requests reclaim them in LRU order.
+    for (auto it = prefixes.rbegin(); slots.empty() || needed > int(blocks.size()); ++it)
+        drop_resident(*it);
+    const int slot = slots.back();
+    slots.pop_back();
+    auto reserved = take_pages(needed);
     engine.map_pages(slot, reserved);
     active.push_back({std::move(r), index, slot, 0, std::move(reserved), {}, 0, {}});
-    slots.pop_back();
-    blocks.resize(blocks.size() - needed);
+    if (cache_budget)
+        reuse_prefix(active.back());
+}
+
+void Scheduler::reuse_prefix(Sequence& seq) {
+    const auto& prompt = seq.request.prompt;
+    ++prefix_queries;
+    prefix_query_tokens += prompt.size();
+    const int boundary = int(prompt.size()) / cache_block * cache_block;
+    if (!boundary)
+        return;
+    if (engine.prefix_bytes(boundary) <= cache_budget)
+        seq.cache_boundary = boundary;
+    auto best = prefixes.end();
+    for (auto it = prefixes.begin(); it != prefixes.end(); ++it) {
+        if (it->tokens.size() <= size_t(boundary) &&
+            (best == prefixes.end() || it->tokens.size() > best->tokens.size()) &&
+            std::equal(it->tokens.begin(), it->tokens.end(), prompt.begin())) {
+            best = it;
+            if (int(best->tokens.size()) == boundary)
+                break;
+        }
+    }
+    if (best == prefixes.end())
+        return;
+    seq.position = int(best->tokens.size());
+    if (best->slot >= 0) {
+        engine.copy_prefix(best->slot, best->pages, seq.slot, seq.pages, seq.position);
+        ++prefix_device_hits;
+    } else {
+        engine.restore_prefix(best->state, seq.slot, seq.pages, seq.position);
+        make_resident(*best, seq);
+    }
+    if (seq.position == seq.cache_boundary)
+        seq.cache_boundary = 0;
+    if (seq.position == int(prompt.size()))
+        seq.first_hidden = best->hidden;
+    ++prefix_hits;
+    prefix_hit_tokens += seq.position;
+    prefixes.splice(prefixes.begin(), prefixes, best);
+}
+
+static Sample output_sample(const Request& r, int row, size_t index) {
+    return {row, r.temperature, r.seed + 0x9e3779b97f4a7c15ULL * (index + 1)};
+}
+
+void Scheduler::finish_prefixes(ScheduledBatch& step, std::vector<int>& tokens_out,
+                                std::vector<float>* logits) {
+    for (const auto& [seq, row] : step.prefixes) {
+        const int length = seq->position;
+        const auto& tokens = seq->request.prompt;
+        auto found = std::find_if(prefixes.begin(), prefixes.end(), [&](const CachedPrefix& entry) {
+            return int(entry.tokens.size()) == length &&
+                   std::equal(entry.tokens.begin(), entry.tokens.end(), tokens.begin());
+        });
+        if (found != prefixes.end()) {
+            prefixes.splice(prefixes.begin(), prefixes, found);
+            continue;
+        }
+        const size_t bytes = engine.prefix_bytes(length);
+        while (bytes > cache_budget - cache_used) {
+            drop_resident(prefixes.back());
+            cache_used -= prefixes.back().bytes;
+            prefixes.pop_back();
+            ++prefix_evictions;
+        }
+        auto state = engine.save_prefix(seq->slot, seq->pages, length);
+        if (state) {
+            prefixes.push_front({{tokens.begin(), tokens.begin() + length}, bytes, std::move(state),
+                                 engine.prefix_hidden(row), -1, {}});
+            make_resident(prefixes.front(), *seq);
+            cache_used += bytes;
+            ++prefix_stores;
+        }
+    }
+    if (step.cached_outputs.empty())
+        return;
+    std::vector<PrefixHidden> hidden;
+    std::vector<Sample> samples;
+    for (auto seq : step.cached_outputs) {
+        samples.push_back(output_sample(seq->request, int(hidden.size()), 0));
+        hidden.push_back(std::move(seq->first_hidden));
+        step.sampled.push_back(seq);
+    }
+    std::vector<float> extra_logits;
+    auto ids = engine.sample_prefixes(hidden, samples, logits ? &extra_logits : nullptr);
+    tokens_out.insert(tokens_out.end(), ids.begin(), ids.end());
+    if (logits)
+        logits->insert(logits->end(), extra_logits.begin(), extra_logits.end());
 }
 
 void Scheduler::release(SequenceIterator it) {
     slots.push_back(it->slot);
-
-    for (size_t i = 0; i < it->pages.size(); i += engine.page_group)
-        blocks.push_back(it->pages[i] / engine.page_group);
+    return_pages(it->pages);
 
     active.erase(it);
 }
@@ -130,10 +259,6 @@ bool Scheduler::cancel(const json& id) {
     return true;
 }
 
-static Sample output_sample(const Request& r, int row, size_t index) {
-    return {row, r.temperature, r.seed + 0x9e3779b97f4a7c15ULL * (index + 1)};
-}
-
 bool Scheduler::defer_prefill(int decode_rows) {
     constexpr int max_delay = 2;
     if (!prefill_batch_min || !decode_rows || deferred_prefill_steps == max_delay) {
@@ -144,8 +269,14 @@ bool Scheduler::defer_prefill(int decode_rows) {
     const int threshold = std::min(prefill_batch_min, max_rows - decode_rows);
     int prompts = 0;
     for (const auto& sequence : active) {
-        if (sequence.generated.empty())
-            prompts += int(sequence.request.prompt.size()) - sequence.position;
+        if (sequence.generated.empty()) {
+            int remaining = int(sequence.request.prompt.size()) - sequence.position;
+            if (cache_budget && sequence.position && remaining == 1) {
+                deferred_prefill_steps = 0;
+                return false;
+            }
+            prompts += remaining;
+        }
         if (prompts >= threshold)
             break;
     }
@@ -160,6 +291,9 @@ bool Scheduler::defer_prefill(int decode_rows) {
 ScheduledBatch Scheduler::next_batch() {
     ScheduledBatch step;
     auto& b = step.batch;
+    for (auto it = active.begin(); it != active.end() && int(step.cached_outputs.size()) < max_rows; ++it)
+        if (it->first_hidden)
+            step.cached_outputs.push_back(it);
     // Requests have at least one generated ID exactly when they have reached decode.
     // Sampling happens after both passes, so a request finishing prefill is visited once.
     for (bool decode : {true, false}) {
@@ -172,7 +306,7 @@ ScheduledBatch Scheduler::next_batch() {
                 break;
 
             const bool has_output = !it->generated.empty();
-            if (decode != has_output)
+            if (decode != has_output || it->first_hidden)
                 continue;
 
             const auto& r = it->request;
@@ -181,6 +315,8 @@ ScheduledBatch Scheduler::next_batch() {
             int n = decode ? std::min({1 + int(it->drafts.size()), max_rows - first,
                                        r.limit - int(it->generated.size())})
                            : std::min(max_rows - first, prompt - it->position);
+            if (!decode && it->cache_boundary)
+                n = std::min(n, it->cache_boundary - it->position);
             // Each slot has two journal ranges. Replay the accepted prefix from the previous
             // step while writing tentative updates to the other range. If the request does not
             // fit in this step, its journal is kept until it is scheduled again.
@@ -208,6 +344,10 @@ ScheduledBatch Scheduler::next_batch() {
                 for (int j = 0; j < n; ++j)
                     b.rows.push_back({r.prompt[it->position + j], it->slot, it->position + j});
                 it->position += n;
+                if (it->cache_boundary && it->position == it->cache_boundary) {
+                    step.prefixes.emplace_back(it, first + n - 1);
+                    it->cache_boundary = 0;
+                }
                 if (it->position == prompt) {
                     b.samples.push_back(output_sample(r, first + n - 1, 0));
                     step.sampled.push_back(it);
