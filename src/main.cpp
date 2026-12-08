@@ -61,7 +61,10 @@ static Options options(int argc, char** argv) {
             o.rows = positive(value(), 65536);
         else if (flag == "--prefill-batch-min")
             o.prefill_batch_min = positive(value(), 65536);
-        else if (flag == "--max-context")
+        else if (flag == "--prefix-cache") {
+            auto count = value();
+            o.prefix_entries = count == "0" ? 0 : positive(count, 65535);
+        } else if (flag == "--max-context")
             o.context = positive(value(), 1048576);
         else if (flag == "--repeat")
             o.repeat = positive(value(), 1000);
@@ -103,7 +106,8 @@ static Options options(int argc, char** argv) {
             std::cout
                 << "qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
-                   "       [--serve [--max-waiting N]] [--prefill-batch-min N]\n"
+                   "       [--serve [--max-waiting N]] [--prefill-batch-min N] [--prefix-cache N]\n"
+                   "       --prefix-cache keeps up to N reusable prompt checkpoints (default 0, disabled).\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
                    "       [--longest-output-first] (offline batches only)\n"
                    "       [--flash-attention] [--cuda-graphs N] [--recurrent-delta] [--mtp-k 0..8] [--profile-moe] [--profile-phases]\n"
@@ -244,6 +248,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
                     break;
 
                 scheduler.admit(r, int(index));
+                inputs += r.prompt.size();
             }
             ++next;
         }
@@ -255,7 +260,6 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         auto step = scheduler.next_batch();
         const Batch& b = step.batch;
         const int decoding = b.decode_rows;
-        inputs += b.rows.size() - decoding;
         if (decoding)
             ++decode_sizes[decoding];
 
@@ -270,7 +274,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         auto ids =
             engine.step(b, dump_logits ? &logits : nullptr, profile ? &layer_profile : nullptr,
                         o.profile_phases ? &phases : nullptr);
-        scheduler.finish_mtp(step, ids, dump_logits ? &logits : nullptr, c, o.ignore_eos);
+        scheduler.finish_step(step, ids, dump_logits ? &logits : nullptr, c, o.ignore_eos);
         double now = elapsed();
         const double step_ms = (now - step_start) * 1000;
 
@@ -369,6 +373,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
     json record = {
         {"seconds", seconds},
         {"input_tokens", inputs},
+        {"prefix_cache", scheduler.prefix_stats()},
         {"output_tokens", outputs},
         {"output_tokens_per_second", outputs / seconds},
         {"steps", steps},
@@ -454,7 +459,8 @@ int main(int argc, char** argv) {
         o.context = std::min(o.context, model.c.max_context);
         if (o.serve) {
             Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.flash_attention,
-                          o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets);
+                          o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets,
+                          o.prefix_entries);
             serve(engine, model.c, o);
             return 0;
         }
@@ -475,7 +481,8 @@ int main(int argc, char** argv) {
 
         int seqs = std::min<size_t>(o.seqs, requests.size());
         Engine engine(model, seqs, o.rows, o.context, o.fraction, o.flash_attention,
-                      o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets);
+                      o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets,
+                      o.prefix_entries);
 
         if (!o.dump.empty())
             fs::create_directories(o.dump);

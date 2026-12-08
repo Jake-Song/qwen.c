@@ -69,6 +69,7 @@ class Worker {
                   {"draft", counters.draft_rows},
                   {"prefill", counters.prefill_rows}}},
                 {"output_tokens", counters.output_tokens},
+                {"prefix_cache", scheduler.prefix_stats()},
                 {"host_seconds",
                  {{"schedule", counters.schedule_seconds},
                   {"output", counters.output_seconds},
@@ -87,13 +88,15 @@ class Worker {
     void admit_waiting() {
         while (!waiting.empty() && scheduler.can_admit(waiting.front().request)) {
             auto& next = waiting.front();
+            auto id = next.request.id;
+            std::chrono::duration<double> elapsed = Clock::now() - next.queued_at;
+            int cached = scheduler.admit(std::move(next.request));
             if (next.report_queue_time) {
-                std::chrono::duration<double> elapsed = Clock::now() - next.queued_at;
                 emit({{"type", "admitted"},
-                      {"id", next.request.id},
+                      {"id", id},
+                      {"cached_tokens", cached},
                       {"queue_seconds", elapsed.count()}});
             }
-            scheduler.admit(std::move(next.request));
             waiting.pop_front();
         }
     }
@@ -180,7 +183,7 @@ public:
         counters.schedule_seconds += seconds(start, engine_start);
 
         auto tokens = engine.step(b, nullptr);
-        scheduler.finish_mtp(step, tokens, nullptr, config, options.ignore_eos);
+        scheduler.finish_step(step, tokens, nullptr, config, options.ignore_eos);
         auto output_start = Clock::now();
         counters.engine_seconds[kind] += seconds(engine_start, output_start);
 

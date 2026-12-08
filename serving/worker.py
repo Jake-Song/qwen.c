@@ -28,6 +28,7 @@ class Generation:
         self.events = asyncio.Queue(maxsize=buffer + 1)
         self.started = time.monotonic()
         self.last_token = None
+        self.cached_tokens = 0
         self.submitted = False
         self.finished = False
 
@@ -153,6 +154,8 @@ class Worker:
             return
         if kind == "admitted":
             self.metrics.queue_time.observe(event["queue_seconds"])
+            if key in self.requests:
+                self.requests[key].cached_tokens = event.get("cached_tokens", 0)
             return
 
         request = self.requests.get(key)

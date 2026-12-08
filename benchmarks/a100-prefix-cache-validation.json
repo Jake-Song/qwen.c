@@ -1,0 +1,251 @@
+{
+  "purpose": "Prefix-cache functional validation and diagnosis of a batch-dependent greedy token",
+  "date_utc": "2026-12-08",
+  "provider": "Vast.ai",
+  "gpu": "NVIDIA A100-SXM4-80GB, 81920 MiB, 580.167.08",
+  "model": "Qwen/Qwen3.5-35B-A3B",
+  "model_revision": "59d61f3ce65a6d9863b86d2e96597125219dc754",
+  "weight_dtype": "BF16",
+  "source_sha256": {
+    "src/engine.cu": "fc6a34b6288e1eaf3ecbcc707d2bf7a54fb0729b6ae6b60a0a68ecf7d4b1b96a",
+    "src/engine.hpp": "0b655fbfeb79fee2f9f875edf89b0a2c84fb755b69e4a5750b1b6ec90724f730",
+    "src/main.cpp": "1630de7fd66a45e4c0496f1f0c0a237bb658530393be60f99512566e0747d503",
+    "src/scheduler.cpp": "f65b377760f8dd594fd1324bb4356965f26989d0597893ff3f56ff48e87d12b1",
+    "src/scheduler.hpp": "85fa75d7b52aed2a72ed6a16c6a099ac9854ac20919573ef1e0b144556180c61",
+    "src/serving.cpp": "ece6da980b9b5dda9a50411bd9dfe51cb137089adf60381e938c27282578e15c",
+    "tests/prefix_cache.py": "71351f320e40901a5c44e01ad155c43a7bf35c964c33504340e711e8bce54c67"
+  },
+  "native_worker_sha256": "0661b8593ba4f217cc24767ce16ebc233d5c10cf4bb25feb487ee0e29d15fe1d",
+  "diagnostic_worker_sha256": "ab9572ddca8ab10bff84c423f7665b39609ca4c0cb585105715d3289f53fbc65",
+  "cache_capacity_units": "GPU recurrent-state checkpoints; KV blocks are shared by reference",
+  "verification": {
+    "flash": [
+      "K=0: generated IDs match uncached controls on repeats, forks and concurrent readers.",
+      "K=0: both simultaneous readers match exactly with aligned prefill batches.",
+      "K=0: active readers survive eviction and cancellation; the full KV pool remains admissible.",
+      "K=0: full-vocabulary logits match byte-for-byte across a 1,024-token checkpoint.",
+      "K=3: generated IDs match uncached controls on repeats, forks and concurrent readers.",
+      "K=3: both simultaneous readers match exactly with aligned prefill batches.",
+      "K=3: active readers survive eviction and cancellation; the full KV pool remains admissible.",
+      "K=3: full-vocabulary logits match byte-for-byte across a 1,024-token checkpoint."
+    ],
+    "native": [
+      "K=0: generated IDs match uncached controls on repeats, forks and concurrent readers.",
+      "K=0: both simultaneous readers match exactly with aligned prefill batches.",
+      "K=0: active readers survive eviction and cancellation; the full KV pool remains admissible.",
+      "K=0: full-vocabulary logits match byte-for-byte across a 1,024-token checkpoint.",
+      "K=3: generated IDs match uncached controls on repeats, forks and concurrent readers.",
+      "K=3: both simultaneous readers match exactly with aligned prefill batches.",
+      "K=3: active readers survive eviction and cancellation; the full KV pool remains admissible.",
+      "K=3: full-vocabulary logits match byte-for-byte across a 1,024-token checkpoint."
+    ]
+  },
+  "pi": {
+    "task": "flashtext-1",
+    "thinking": false,
+    "input_lengths": [
+      1812,
+      2305
+    ],
+    "requested_output_tokens_per_turn": 6,
+    "cached_input_tokens_per_turn": [
+      0,
+      1792
+    ],
+    "mtp_k": [
+      0,
+      3
+    ],
+    "assertions": [
+      "Pi FlashText K=0: identical generated IDs for both turns; 1792 of 2305 input tokens reused on turn two.",
+      "Pi FlashText K=3: identical generated IDs for both turns; 1792 of 2305 input tokens reused on turn two."
+    ]
+  },
+  "batch_diagnostic": {
+    "prefix_cache_entries": 0,
+    "mtp_k": 0,
+    "temperature": 0,
+    "attention": "FlashAttention 2",
+    "max_batch_tokens": 64,
+    "request_a_last_prompt_positions": [
+      128,
+      129,
+      130
+    ],
+    "rows": {
+      "solo": 3,
+      "paired": 64,
+      "paired_split_dense": 64
+    },
+    "intervention": "Run the original paired step. For its dense cuBLAS GEMMs only, submit A as 3 rows and B as 61. Keep other operators and the paired request schedule.",
+    "measured_dtype": "BF16 intermediate projections; FP32 accumulation for cublasGemmEx; logits dumped as exact FP32 expansions of BF16 values",
+    "tie_rule": "equal greedy scores select the lower token ID",
+    "comparisons": [
+      {
+        "left": "solo",
+        "right": "paired",
+        "first_tensor_difference": {
+          "stage": "0_02_gdn_projection.bin",
+          "different": 16,
+          "total": 37056,
+          "example_index": 2780,
+          "example": [
+            0.875,
+            0.87109375
+          ],
+          "max_abs_delta": 0.015625
+        },
+        "first_changed_expert_set": {
+          "stage": "0_10_expert_ids.bin",
+          "row": 1,
+          "ids": [
+            [
+              179,
+              171,
+              168,
+              182,
+              197,
+              229,
+              75,
+              59
+            ],
+            [
+              179,
+              171,
+              168,
+              182,
+              197,
+              229,
+              75,
+              108
+            ]
+          ]
+        },
+        "different_stages": 477,
+        "logits_different": 225508,
+        "vocab": 248320
+      },
+      {
+        "left": "solo",
+        "right": "paired_split_dense",
+        "first_tensor_difference": null,
+        "first_changed_expert_set": null,
+        "different_stages": 0,
+        "logits_different": 0,
+        "vocab": 248320
+      },
+      {
+        "left": "paired",
+        "right": "paired_split_dense",
+        "first_tensor_difference": {
+          "stage": "0_02_gdn_projection.bin",
+          "different": 16,
+          "total": 37056,
+          "example_index": 2780,
+          "example": [
+            0.87109375,
+            0.875
+          ],
+          "max_abs_delta": 0.015625
+        },
+        "first_changed_expert_set": {
+          "stage": "0_10_expert_ids.bin",
+          "row": 1,
+          "ids": [
+            [
+              179,
+              171,
+              168,
+              182,
+              197,
+              229,
+              75,
+              108
+            ],
+            [
+              179,
+              171,
+              168,
+              182,
+              197,
+              229,
+              75,
+              59
+            ]
+          ]
+        },
+        "different_stages": 477,
+        "logits_different": 225508,
+        "vocab": 248320
+      }
+    ],
+    "top": {
+      "solo": [
+        [
+          24218,
+          14.1875
+        ],
+        [
+          5,
+          14.0625
+        ],
+        [
+          363,
+          13.0
+        ],
+        [
+          198,
+          12.9375
+        ],
+        [
+          46474,
+          12.875
+        ]
+      ],
+      "paired": [
+        [
+          5,
+          14.1875
+        ],
+        [
+          24218,
+          14.1875
+        ],
+        [
+          363,
+          13.0
+        ],
+        [
+          198,
+          12.875
+        ],
+        [
+          46474,
+          12.875
+        ]
+      ],
+      "paired_split_dense": [
+        [
+          24218,
+          14.1875
+        ],
+        [
+          5,
+          14.0625
+        ],
+        [
+          363,
+          13.0
+        ],
+        [
+          198,
+          12.9375
+        ],
+        [
+          46474,
+          12.875
+        ]
+      ]
+    }
+  }
+}

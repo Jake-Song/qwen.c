@@ -12,15 +12,20 @@ Checkpoint::Checkpoint(const std::filesystem::path&, bool) : c{} {
 
 struct Engine::Impl {
     int max_rows;
-    std::vector<int> positions, mapped_pages, journals, tentative;
+    std::vector<int> positions, journals, tentative;
+    std::vector<std::vector<int>> mapped_pages;
+    std::vector<uint64_t> state, kv;
 };
 
 Engine::Engine(const Checkpoint&, int max_seqs, int max_rows, int context, double, bool, bool, int,
-               int, int)
+               int, int, int entries)
     : impl(std::make_unique<Impl>()), slots(max_seqs),
-      pages(slots * ((context + page_size - 1) / page_size)), page_group(1) {
+      pages(slots * ((context + page_size - 1) / page_size)), page_group(1),
+      prefix_entries(entries) {
     impl->max_rows = max_rows;
-    impl->positions.resize(slots);
+    impl->positions.resize(slots + entries);
+    impl->state.resize(slots + entries);
+    impl->kv.resize(pages * page_size);
     impl->mapped_pages.resize(slots);
     impl->journals.resize(slots, -1);
     impl->tentative.resize(slots);
@@ -30,9 +35,15 @@ Engine::~Engine() = default;
 
 void Engine::map_pages(int slot, const std::vector<int>& allocated) {
     impl->positions.at(slot) = 0;
-    impl->mapped_pages.at(slot) = allocated.size();
+    impl->state.at(slot) = 0;
+    impl->mapped_pages.at(slot) = allocated;
     impl->journals.at(slot) = -1;
     impl->tentative.at(slot) = 0;
+}
+
+void Engine::copy_prefix_state(int from, int to) {
+    impl->positions.at(to) = impl->positions.at(from);
+    impl->state.at(to) = impl->state.at(from);
 }
 
 size_t Engine::used_memory() const {
@@ -51,6 +62,10 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
     if (batch.rows.empty() || int(batch.rows.size()) > impl->max_rows)
         throw std::runtime_error("scheduler exceeded the step budget");
 
+    auto kv = [&](int slot, int position) -> uint64_t& {
+        return impl->kv.at(impl->mapped_pages.at(slot).at(position / page_size) * page_size +
+                           position % page_size);
+    };
     for (const auto& s : batch.segments) {
         if (!s.accepted_drafts)
             continue;
@@ -58,17 +73,24 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>*,
             s.accepted_journal == s.draft || s.accepted_drafts > impl->tentative.at(s.slot))
             throw std::runtime_error("invalid accepted draft journal");
         impl->positions.at(s.slot) += s.accepted_drafts;
+        impl->state.at(s.slot) = kv(s.slot, impl->positions.at(s.slot) - 1);
     }
     for (const auto& row : batch.rows) {
         auto& position = impl->positions.at(row.slot);
-        if (row.pos != position++ || row.pos >= impl->mapped_pages.at(row.slot) * page_size)
+        if (row.pos != position++)
             throw std::runtime_error("invalid token position or KV reservation");
+        auto& state = impl->state.at(row.slot);
+        if (row.pos && kv(row.slot, row.pos - 1) != state)
+            throw std::runtime_error("recurrent state and shared KV do not match");
+        state = state * 131 + row.token + 1;
+        kv(row.slot, row.pos) = state;
     }
 
     for (const auto& s : batch.segments) {
         impl->journals.at(s.slot) = s.draft;
         impl->tentative.at(s.slot) = s.draft >= 0 ? s.length - 1 : 0;
         impl->positions.at(s.slot) -= impl->tentative.at(s.slot);
+        impl->state.at(s.slot) = kv(s.slot, impl->positions.at(s.slot) - 1);
     }
 
     // The short prompt (1) generates three UTF-8 bytes (2..4) and EOS (5).

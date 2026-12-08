@@ -139,7 +139,7 @@ class Completion(Response):
                         "choices": [
                             {"index": 0, "message": message, "finish_reason": self.reason(event)}
                         ],
-                        "usage": self.usage(len(ids), len(output_ids)),
+                        "usage": self.usage(len(ids), len(output_ids), job.cached_tokens),
                     }
                 )
 
@@ -164,9 +164,10 @@ class Completion(Response):
         return {"eos": "stop", "length": "length"}[reason]
 
     @staticmethod
-    def usage(prompt, output):
+    def usage(prompt, output, cached=0):
         return {
             "prompt_tokens": prompt,
+            "prompt_tokens_details": {"cached_tokens": cached},
             "completion_tokens": output,
             "total_tokens": prompt + output,
         }
@@ -205,7 +206,7 @@ class Completion(Response):
                             {
                                 **header,
                                 "choices": [],
-                                "usage": self.usage(prompt_length, len(output_ids)),
+                                "usage": self.usage(prompt_length, len(output_ids), job.cached_tokens),
                             }
                         )
         except ServiceError as error:

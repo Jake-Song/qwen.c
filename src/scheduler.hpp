@@ -9,7 +9,8 @@ constexpr int max_mtp_depth = 8;
 
 struct Options {
     fs::path model, input, metrics, dump;
-    int max_waiting = 128, mtp_depth = 0, cuda_graphs = 256, mixed_graph_buckets = 0;
+    int max_waiting = 128, mtp_depth = 0, cuda_graphs = 256, mixed_graph_buckets = 0,
+        prefix_entries = 0;
     int seqs = 0; // An omitted slot limit is resolved after the attention and profiling flags.
     int rows = 2048, context = 4096, repeat = 1, prefill_batch_min = 0;
     double fraction = .94;
@@ -51,7 +52,7 @@ struct Sequence {
 using SequenceIterator = std::list<Sequence>::iterator;
 struct ScheduledBatch {
     Batch batch;
-    std::vector<SequenceIterator> sampled, owners;
+    std::vector<SequenceIterator> sampled, owners, checkpoints;
 };
 
 class Scheduler {
@@ -60,19 +61,36 @@ class Scheduler {
     int deferred_prefill_steps = 0;
     // Free slots, and free KV pages in blocks of engine.page_group pages.
     std::vector<int> slots, blocks;
+    // A checkpoint owns the same full physical KV blocks as its source. Its private recurrent
+    // state ends immediately before the first row a cache hit will execute.
+    struct Prefix {
+        int state, length, lookahead;
+        std::vector<int> key, pages;
+    };
+    using PrefixIterator = std::list<Prefix>::iterator;
+    std::list<Prefix> prefixes; // least recently used first
+    std::vector<int> block_refs, free_states;
+    long long cached_tokens = 0, cache_hits = 0, cache_evictions = 0;
     std::list<Sequence> active;
     int required_blocks(const Request&) const;
     bool defer_prefill(int decode_rows);
+    PrefixIterator find_prefix(const Request&);
+    void release_blocks(const std::vector<int>&);
+    void evict(PrefixIterator);
+    void save_prefix(const Sequence&, int lookahead);
+    void finish_mtp(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
+                    const Config&, bool ignore_eos);
 
 public:
     std::vector<long long> proposed, accepted, eligible;
     long long verification_rounds = 0;
     Scheduler(Engine&, int max_rows, int mtp_depth, int prefill_batch_min);
-    void finish_mtp(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
-                    const Config&, bool ignore_eos);
+    void finish_step(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
+                     const Config&, bool ignore_eos);
+    json prefix_stats() const;
     static int required_pages(const Request&);
-    bool can_admit(const Request&) const;
-    void admit(Request, int index = 0);
+    bool can_admit(const Request&);
+    int admit(Request, int index = 0);
     void release(SequenceIterator);
     bool contains(const json& id) const;
     bool cancel(const json& id);

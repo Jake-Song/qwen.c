@@ -71,12 +71,14 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
 }
 
 Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min)
-    : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth), prefill_batch_min(prefill_batch_min),
-      slots(engine.slots),
-      blocks(engine.pages / engine.page_group), proposed(std::max(3, mtp_depth)),
+    : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth),
+      prefill_batch_min(prefill_batch_min), slots(engine.slots),
+      blocks(engine.pages / engine.page_group), block_refs(blocks.size()),
+      free_states(engine.prefix_entries), proposed(std::max(3, mtp_depth)),
       accepted(proposed.size()), eligible(proposed.size()) {
     std::iota(slots.rbegin(), slots.rend(), 0);
     std::iota(blocks.rbegin(), blocks.rend(), 0);
+    std::iota(free_states.rbegin(), free_states.rend(), engine.slots);
 }
 
 int Scheduler::required_pages(const Request& r) {
@@ -88,32 +90,128 @@ int Scheduler::required_blocks(const Request& r) const {
     return (required_pages(r) + engine.page_group - 1) / engine.page_group;
 }
 
-bool Scheduler::can_admit(const Request& r) const {
-    return !slots.empty() && required_blocks(r) <= int(blocks.size());
+Scheduler::PrefixIterator Scheduler::find_prefix(const Request& r) {
+    auto best = prefixes.end();
+    for (auto it = prefixes.begin(); it != prefixes.end(); ++it) {
+        // Leave at least one row to compute the logits for this request's first output.
+        if (it->length >= int(r.prompt.size()) ||
+            (best != prefixes.end() && it->length <= best->length))
+            continue;
+        if (mtp_depth && it->lookahead != r.prompt[it->length])
+            continue;
+        if (std::equal(it->key.begin(), it->key.end(), r.prompt.begin()))
+            best = it;
+    }
+    return best;
 }
 
-void Scheduler::admit(Request r, int index) {
+void Scheduler::release_blocks(const std::vector<int>& pages) {
+    for (size_t i = 0; i < pages.size(); i += engine.page_group) {
+        const int block = pages[i] / engine.page_group;
+        if (--block_refs[block] == 0)
+            blocks.push_back(block);
+    }
+}
+
+void Scheduler::evict(PrefixIterator it) {
+    release_blocks(it->pages);
+    free_states.push_back(it->state);
+    prefixes.erase(it);
+    ++cache_evictions;
+}
+
+bool Scheduler::can_admit(const Request& r) {
+    if (slots.empty())
+        return false;
+    int needed = required_blocks(r);
+    if (needed <= int(blocks.size()))
+        return true;
+    auto match = find_prefix(r);
+    if (match != prefixes.end())
+        needed -= int(match->pages.size()) / engine.page_group;
+    // Reclaim cache-only pages before queueing. Even an evicted prefix's pages remain pinned
+    // while a reader is active. Keep the candidate whose pages this request will use.
+    while (needed > int(blocks.size())) {
+        auto victim = prefixes.begin();
+        if (victim == match && victim != prefixes.end())
+            ++victim;
+        if (victim == prefixes.end())
+            return false;
+        evict(victim);
+    }
+    return true;
+}
+
+int Scheduler::admit(Request r, int index) {
     const int needed = required_blocks(r), group = engine.page_group;
     const int slot = slots.back();
     std::vector<int> reserved;
+    reserved.reserve(needed * group);
+    auto match = find_prefix(r);
+    int position = 0;
+    if (match != prefixes.end()) {
+        position = match->length;
+        reserved = match->pages;
+        for (size_t i = 0; i < reserved.size(); i += group)
+            ++block_refs[reserved[i] / group];
+        prefixes.splice(prefixes.end(), prefixes, match);
+        cached_tokens += position;
+        ++cache_hits;
+    }
 
-    for (auto it = blocks.end() - needed; it != blocks.end(); ++it)
+    const int private_blocks = needed - int(reserved.size()) / group;
+    for (auto it = blocks.end() - private_blocks; it != blocks.end(); ++it) {
+        ++block_refs[*it];
         for (int i = 0; i < group; ++i)
             reserved.push_back(*it * group + i);
-
+    }
+    blocks.resize(blocks.size() - private_blocks);
     engine.map_pages(slot, reserved);
-    active.push_back({std::move(r), index, slot, 0, std::move(reserved), {}, 0, {}});
+    if (position)
+        engine.copy_prefix_state(match->state, slot);
+    active.push_back({std::move(r), index, slot, position, std::move(reserved), {}, 0, {}});
     slots.pop_back();
-    blocks.resize(blocks.size() - needed);
+    return position;
 }
 
 void Scheduler::release(SequenceIterator it) {
     slots.push_back(it->slot);
-
-    for (size_t i = 0; i < it->pages.size(); i += engine.page_group)
-        blocks.push_back(it->pages[i] / engine.page_group);
-
+    release_blocks(it->pages);
     active.erase(it);
+}
+
+void Scheduler::save_prefix(const Sequence& s, int lookahead) {
+    // Draft KV at position p uses hidden[p] and embedding[token[p+1]]. Match that extra token,
+    // even though the next target step still starts at s.position.
+    const auto& prompt = s.request.prompt;
+    for (auto it = prefixes.begin(); it != prefixes.end(); ++it) {
+        if (it->length == s.position && (!mtp_depth || it->lookahead == lookahead) &&
+            std::equal(it->key.begin(), it->key.end(), prompt.begin())) {
+            prefixes.splice(prefixes.end(), prefixes, it);
+            return;
+        }
+    }
+    if (free_states.empty())
+        evict(prefixes.begin());
+    const int state = free_states.back();
+    free_states.pop_back();
+    const int pages = s.position / page_size;
+    engine.copy_prefix_state(s.slot, state);
+    prefixes.push_back({state,
+                        s.position,
+                        lookahead,
+                        {prompt.begin(), prompt.begin() + s.position},
+                        {s.pages.begin(), s.pages.begin() + pages}});
+    for (int i = 0; i < pages; i += engine.page_group)
+        ++block_refs[s.pages[i] / engine.page_group];
+}
+
+json Scheduler::prefix_stats() const {
+    return {{"capacity", engine.prefix_entries},
+            {"entries", prefixes.size()},
+            {"hits", cache_hits},
+            {"cached_tokens", cached_tokens},
+            {"evictions", cache_evictions}};
 }
 
 bool Scheduler::contains(const json& id) const {
@@ -181,6 +279,21 @@ ScheduledBatch Scheduler::next_batch() {
             int n = decode ? std::min({1 + int(it->drafts.size()), max_rows - first,
                                        r.limit - int(it->generated.size())})
                            : std::min(max_rows - first, prompt - it->position);
+            if (!decode && engine.prefix_entries) {
+                const int block = page_size * engine.page_group;
+                const int tail = (prompt - 1) / block * block;
+                if (it->position < tail) {
+                    // Keep the first block, periodic checkpoints, and the final complete block
+                    // before the sampling row. Never share a block that subsequent rows can write.
+                    const int stride = std::max(1024, block);
+                    const int next =
+                        it->position < block ? block : (it->position / stride + 1) * stride;
+                    const int boundary = std::min(next, tail);
+                    n = std::min(n, boundary - it->position);
+                    if (it->position + n == boundary)
+                        step.checkpoints.push_back(it);
+                }
+            }
             // Each slot has two journal ranges. Replay the accepted prefix from the previous
             // step while writing tentative updates to the other range. If the request does not
             // fit in this step, its journal is kept until it is scheduled again.
@@ -217,6 +330,23 @@ ScheduledBatch Scheduler::next_batch() {
     }
 
     return step;
+}
+
+void Scheduler::finish_step(ScheduledBatch& step, std::vector<int>& tokens,
+                            std::vector<float>* logits, const Config& c, bool ignore_eos) {
+    finish_mtp(step, tokens, logits, c, ignore_eos);
+    for (auto it : step.checkpoints)
+        save_prefix(*it, it->request.prompt[it->position]);
+    if (engine.prefix_entries) {
+        // An aligned end is also reusable by longer prompts. The draft head paired the last
+        // target hidden row with the first sampled token, which becomes its lookahead guard.
+        const int block = page_size * engine.page_group;
+        for (size_t i = 0; i < step.sampled.size(); ++i) {
+            const auto& s = *step.sampled[i];
+            if (s.generated.empty() && s.position % block == 0)
+                save_prefix(s, tokens[i]);
+        }
+    }
 }
 
 void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
@@ -265,7 +395,11 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
         it->drafts.clear();
         int out_index = int(it->generated.size()) + emitted;
         int depth = std::min(mtp_depth, r.limit - out_index - 1);
-        if (!eos && depth > 0 && r.teacher.empty()) {
+        const bool propose = !eos && depth > 0 && r.teacher.empty();
+        const bool cache_draft_kv =
+            engine.prefix_entries && !decode &&
+            (!emitted || it->position % (page_size * engine.page_group) == 0);
+        if (propose || cache_draft_kv) {
             // Pair each confirmed hidden h[t] with the *next* real token. This also fills
             // the draft head's own KV cache across partial and mixed prompt batches.
             int confirmed = decode ? emitted : s.length;
@@ -277,7 +411,7 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
                 rows.push_back({shifted, s.slot, pos});
                 source.push_back(s.first + j);
             }
-            if (emitted) {
+            if (emitted && propose) {
                 selections.push_back(output_sample(r, int(rows.size()) - 1, out_index));
                 next.push_back({it, depth, out_index});
             }

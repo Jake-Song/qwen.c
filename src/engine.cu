@@ -345,7 +345,7 @@ struct Engine::Impl {
     GraphCache graphs;
     // Separate shape limits prevent variable FlashAttention layouts from evicting MoE graphs.
     GraphCache mixed_rows, mixed_attention, mixed_head;
-    int max_rows, max_seqs, page_stride, page_count, ff_pitch, draft_depth;
+    int max_rows, max_seqs, page_stride, page_count, ff_pitch, draft_depth, prefix_entries;
     Device<B> embedding, head;
     Device<float> final_norm;
     std::vector<Layer> layers;
@@ -398,14 +398,14 @@ struct Engine::Impl {
 
     Impl(const Checkpoint& model, int seqs, int max_tokens, int limit, double memory_fraction,
          bool flash_attention, bool recurrent_delta, int mtp_depth, int graph_limit,
-         int mixed_graph_buckets)
+         int mixed_graph_buckets, int requested_prefix_entries)
         : c(model.c), graphs(flash_attention ? graph_limit : 0),
           mixed_rows(flash_attention ? mixed_graph_buckets : 0),
           mixed_attention(flash_attention ? mixed_graph_buckets : 0),
           mixed_head(flash_attention ? mixed_graph_buckets : 0), max_rows(max_tokens),
           max_seqs(std::min(seqs, max_tokens)), page_stride(ceildiv(limit, page_size)),
           ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), draft_depth(mtp_depth),
-          flash(flash_attention) {
+          prefix_entries(requested_prefix_entries), flash(flash_attention) {
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
 
@@ -606,14 +606,19 @@ struct Engine::Impl {
             throw std::runtime_error(
                 "insufficient VRAM for one request at the configured context limit");
 
-        // Leave at least one complete context's pages, then fill the remaining KV pool.
-        if (slot_cost)
-            max_seqs =
-                std::min<size_t>(max_seqs, (available - page_cost * page_stride) / slot_cost);
-
+        // Leave one full context's KV. A checkpoint needs a slot's recurrent state but shares
+        // its immutable KV. Keep one checkpoint when enabled, then prioritize live request slots.
+        if (slot_cost) {
+            const size_t state_budget = (available - page_cost * page_stride) / slot_cost;
+            if (prefix_entries && state_budget < 2)
+                throw std::runtime_error("insufficient VRAM for a request and a prefix checkpoint");
+            max_seqs = std::min<size_t>(max_seqs, state_budget - (prefix_entries != 0));
+            prefix_entries = std::min<size_t>(prefix_entries, state_budget - max_seqs);
+        }
+        const size_t state_slots = size_t(max_seqs) + prefix_entries;
         size_t page_cap = size_t(max_seqs) * page_stride;
         page_count =
-            int(page_cost ? std::min(page_cap, (available - max_seqs * slot_cost) / page_cost)
+            int(page_cost ? std::min(page_cap, (available - state_slots * slot_cost) / page_cost)
                           : page_cap);
         page_count -= page_count % page_group;
         slot_pages.resize(max_seqs);
@@ -626,8 +631,8 @@ struct Engine::Impl {
             if (c.full[i])
                 l.kv.allocate(size_t(page_count) * page_size * 2 * c.kvwidth());
             else {
-                l.state.allocate(size_t(max_seqs) * c.value_heads * c.dv * c.dk);
-                l.history.allocate(size_t(max_seqs) * (c.conv - 1) * c.channels());
+                l.state.allocate(state_slots * c.value_heads * c.dv * c.dk);
+                l.history.allocate(state_slots * (c.conv - 1) * c.channels());
             }
         }
 
@@ -636,6 +641,8 @@ struct Engine::Impl {
                   << (flash ? ", FlashAttention 2" : "")
                   << (delta_runs.p ? ", 64-token DeltaNet prefill" : "")
                   << (mtp_depth ? ", MTP drafts " + std::to_string(mtp_depth) : "")
+                  << (prefix_entries ? ", prefix checkpoints " + std::to_string(prefix_entries)
+                                     : "")
                   << (flash && graph_limit ? ", CUDA graphs" : "") << "\n";
     }
 
@@ -999,10 +1006,12 @@ struct Engine::Impl {
 
 Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, double fraction,
                bool flash_attention, bool recurrent_delta, int mtp_depth, int cuda_graphs,
-               int mixed_graph_buckets)
+               int mixed_graph_buckets, int prefix_entries)
     : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, flash_attention,
-                                  recurrent_delta, mtp_depth, cuda_graphs, mixed_graph_buckets)),
-      slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group) {}
+                                  recurrent_delta, mtp_depth, cuda_graphs, mixed_graph_buckets,
+                                  prefix_entries)),
+      slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group),
+      prefix_entries(impl->prefix_entries) {}
 Engine::~Engine() = default;
 size_t Engine::used_memory() const {
     size_t free, total;
@@ -1044,6 +1053,21 @@ void Engine::map_pages(int slot, const std::vector<int>& pages) {
 
     CUDA(cudaMemcpy(e.page_table.p + size_t(slot) * e.page_stride, pages.data(),
                     pages.size() * sizeof(int), cudaMemcpyHostToDevice));
+}
+
+void Engine::copy_prefix_state(int from, int to) {
+    auto& e = *impl;
+    const size_t state = size_t(e.c.value_heads) * e.c.dk * e.c.dv;
+    const size_t history = size_t(e.c.channels()) * (e.c.conv - 1);
+    for (auto& layer : e.layers) {
+        if (!layer.state.p)
+            continue;
+        CUDA(cudaMemcpyAsync(layer.state.p + to * state, layer.state.p + from * state,
+                             state * sizeof(float), cudaMemcpyDeviceToDevice, e.stream));
+        if (history)
+            CUDA(cudaMemcpyAsync(layer.history.p + to * history, layer.history.p + from * history,
+                                 history * sizeof(B), cudaMemcpyDeviceToDevice, e.stream));
+    }
 }
 
 void Engine::Impl::layer_input(Layer& l, int n) {

@@ -192,7 +192,7 @@ async def check_native(command):
 
 
 def tokenizer_fixture():
-    from tokenizers import Tokenizer, decoders, models
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 
     vocabulary = {
@@ -206,6 +206,7 @@ def tokenizer_fixture():
     }
     backend = Tokenizer(models.WordLevel(vocabulary, unk_token="[UNK]"))
     backend.decoder = decoders.ByteFallback()
+    backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     return PreTrainedTokenizerFast(
         tokenizer_object=backend,
         eos_token="[EOS]",
@@ -288,6 +289,30 @@ def check_parity(binary, model):
     assert events[0]["type"] == "ready" and events[1]["type"] == "accepted"
     assert [e["token"] for e in events[2:-1]] == expected["output_ids"]
     assert events[-1] == {"type": "finish", "id": job["id"], "reason": expected["finish_reason"]}
+
+
+async def check_http_cache(command):
+    from serving.app import create_app
+
+    app = create_app("fixture", command + ["--prefix-cache", "4"], tokenizer_fixture)
+    body = {
+        "model": "fixture",
+        "max_tokens": 4,
+        "messages": [{"role": "user", "content": " ".join(["long"] * 33)}],
+    }
+    async with app.router.lifespan_context(app):
+        for index, stream in enumerate([False, True, False]):
+            payload = {**body, "stream": stream}
+            if stream:
+                payload["stream_options"] = {"include_usage": True}
+            status, raw = await request(app, "/v1/chat/completions", payload)
+            assert status == 200, raw
+            result = json.loads(sse_data(raw)[-2]) if stream else json.loads(raw)
+            usage = result["usage"]
+            assert usage["prompt_tokens"] == 33
+            assert usage["prompt_tokens_details"]["cached_tokens"] == (32 if index else 0)
+        status, metrics = await request(app, "/metrics")
+        assert status == 200 and b"qwen_worker_prefix_cache_cached_tokens_total 64.0" in metrics
 
 
 async def check_http(command):
@@ -432,12 +457,17 @@ def main():
         asyncio.run(check_native(command + ["--mtp-k", "3"]))
         asyncio.run(check_native(command))
         check_parity(command[0], "fixture")
+        from prefix_cache import command as prefix_command, verify
+
+        for depth in (0, 3):
+            asyncio.run(verify(prefix_command(command[0], "fixture", 16), 16, depth))
         print("Native online scheduler checks passed")
         if not args.native_only:
             import sys
 
             sys.path.insert(0, str(ROOT))
             asyncio.run(check_http(command))
+            asyncio.run(check_http_cache(command))
             print("HTTP serving checks passed")
     if args.gpu_model:
         check_parity(args.binary, args.gpu_model)

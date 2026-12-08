@@ -87,6 +87,15 @@ class WorkerCollector:
             None,
             {"": stats["output_tokens"]},
         )
+        if prefix := stats.get("prefix_cache"):
+            for key in ("hits", "cached_tokens", "evictions"):
+                yield counter(
+                    f"qwen_worker_prefix_cache_{key}", f"Prefix cache {key} since worker start.",
+                    None, {"": prefix[key]},
+                )
+            entries = GaugeMetricFamily("qwen_worker_prefix_cache_entries", "Resident prompt checkpoints.")
+            entries.add_metric([], prefix["entries"])
+            yield entries
         mtp = stats["mtp"]
         yield counter(
             "qwen_worker_mtp_verifications",

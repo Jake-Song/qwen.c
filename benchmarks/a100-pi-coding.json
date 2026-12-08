@@ -1,0 +1,1722 @@
+{
+  "unique_prompts": 79,
+  "unique_prompt_tokens": 589952,
+  "prompt_tokens": {
+    "p50": 8020.0,
+    "p95": 13053.0,
+    "p99": 14544.44,
+    "min": 1670,
+    "max": 15053
+  },
+  "tokenized_trace_sha256": "09967d9506a0f8c86cac31d2fd11c5a05f6152759ae3dda4e82f2c7c7e4e83db",
+  "cells": {
+    "qwen-0": {
+      "serial": {
+        "pooled": {
+          "requests": 32,
+          "completed": 32,
+          "status_counts": {
+            "200": 32
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 73.1442,
+          "output_tokens": 6390,
+          "output_tok_s": 87.36,
+          "input_tokens": 202708,
+          "cached_tokens": null,
+          "ttft_ms": {
+            "p50": 372.134,
+            "p95": 1484.696,
+            "p99": 1517.221
+          },
+          "itl_ms": {
+            "p50": 8.278,
+            "p95": 8.403,
+            "p99": 9.14
+          },
+          "itl_samples": 6358,
+          "itl_mean_ms": 8.254,
+          "chunk_ms": {
+            "p50": 8.278,
+            "p95": 8.403,
+            "p99": 9.14
+          },
+          "multi_token_events": 0,
+          "e2e_ms": {
+            "p50": 1422.399,
+            "p95": 6418.376,
+            "p99": 7446.47
+          },
+          "dispatch_ms": {
+            "p50": 13998.912,
+            "p95": 33260.119,
+            "p99": 33712.728
+          },
+          "mtp_draft_tokens": 0,
+          "mtp_accepted_tokens": 0
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 36.7223,
+            "output_tokens": 3195,
+            "output_tok_s": 87.0,
+            "input_tokens": 101354,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 373.414,
+              "p95": 1477.493,
+              "p99": 1511.564
+            },
+            "itl_ms": {
+              "p50": 8.275,
+              "p95": 8.464,
+              "p99": 9.474
+            },
+            "itl_samples": 3179,
+            "itl_mean_ms": 8.252,
+            "chunk_ms": {
+              "p50": 8.275,
+              "p95": 8.464,
+              "p99": 9.474
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 1428.796,
+              "p95": 6072.418,
+              "p99": 7185.47
+            },
+            "dispatch_ms": {
+              "p50": 14077.453,
+              "p95": 33235.721,
+              "p99": 33686.733
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 36.4219,
+            "output_tokens": 3195,
+            "output_tok_s": 87.72,
+            "input_tokens": 101354,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 355.484,
+              "p95": 1461.222,
+              "p99": 1500.925
+            },
+            "itl_ms": {
+              "p50": 8.281,
+              "p95": 8.367,
+              "p99": 8.5
+            },
+            "itl_samples": 3179,
+            "itl_mean_ms": 8.256,
+            "chunk_ms": {
+              "p50": 8.281,
+              "p95": 8.367,
+              "p99": 8.5
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 1419.503,
+              "p95": 6039.472,
+              "p99": 7134.332
+            },
+            "dispatch_ms": {
+              "p50": 13950.147,
+              "p95": 32962.018,
+              "p99": 33408.1
+            }
+          }
+        ]
+      },
+      "sessions4": {
+        "pooled": {
+          "requests": 158,
+          "completed": 158,
+          "status_counts": {
+            "200": 158
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 259.7239,
+          "output_tokens": 38367,
+          "output_tok_s": 147.72,
+          "input_tokens": 1179904,
+          "cached_tokens": null,
+          "ttft_ms": {
+            "p50": 893.557,
+            "p95": 1566.026,
+            "p99": 2549.748
+          },
+          "itl_ms": {
+            "p50": 12.517,
+            "p95": 19.205,
+            "p99": 193.566
+          },
+          "itl_samples": 38209,
+          "itl_mean_ms": 18.71,
+          "chunk_ms": {
+            "p50": 12.517,
+            "p95": 19.205,
+            "p99": 193.566
+          },
+          "multi_token_events": 0,
+          "e2e_ms": {
+            "p50": 3385.168,
+            "p95": 16704.144,
+            "p99": 19492.317
+          },
+          "dispatch_ms": {
+            "p50": 45014.136,
+            "p95": 102930.158,
+            "p99": 120086.916
+          },
+          "mtp_draft_tokens": 0,
+          "mtp_accepted_tokens": 0
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 126.6075,
+            "output_tokens": 19006,
+            "output_tok_s": 150.12,
+            "input_tokens": 589952,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 902.651,
+              "p95": 1638.858,
+              "p99": 2534.827
+            },
+            "itl_ms": {
+              "p50": 12.554,
+              "p95": 20.242,
+              "p99": 194.565
+            },
+            "itl_samples": 18927,
+            "itl_mean_ms": 18.898,
+            "chunk_ms": {
+              "p50": 12.554,
+              "p95": 20.242,
+              "p99": 194.565
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 3598.67,
+              "p95": 16643.448,
+              "p99": 19364.514
+            },
+            "dispatch_ms": {
+              "p50": 44681.688,
+              "p95": 102016.63,
+              "p99": 115732.245
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 133.1164,
+            "output_tokens": 19361,
+            "output_tok_s": 145.44,
+            "input_tokens": 589952,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 884.463,
+              "p95": 1498.681,
+              "p99": 2498.994
+            },
+            "itl_ms": {
+              "p50": 12.477,
+              "p95": 17.551,
+              "p99": 193.177
+            },
+            "itl_samples": 19282,
+            "itl_mean_ms": 18.526,
+            "chunk_ms": {
+              "p50": 12.477,
+              "p95": 17.551,
+              "p99": 193.177
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 3060.223,
+              "p95": 14630.24,
+              "p99": 19152.546
+            },
+            "dispatch_ms": {
+              "p50": 45346.583,
+              "p95": 103565.542,
+              "p99": 122269.065
+            }
+          }
+        ]
+      },
+      "burst96": {
+        "pooled": {
+          "requests": 192,
+          "completed": 64,
+          "status_counts": {
+            "200": 64,
+            "429": 128
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 71.992,
+          "output_tokens": 13511,
+          "output_tok_s": 187.67,
+          "input_tokens": 452385,
+          "cached_tokens": null,
+          "ttft_ms": {
+            "p50": 11409.18,
+            "p95": 28262.273,
+            "p99": 31075.702
+          },
+          "itl_ms": {
+            "p50": 16.915,
+            "p95": 185.893,
+            "p99": 199.293
+          },
+          "itl_samples": 13447,
+          "itl_mean_ms": 33.2,
+          "chunk_ms": {
+            "p50": 16.915,
+            "p95": 185.893,
+            "p99": 199.293
+          },
+          "multi_token_events": 0,
+          "e2e_ms": {
+            "p50": 17665.084,
+            "p95": 34973.245,
+            "p99": 35792.335
+          },
+          "dispatch_ms": {
+            "p50": 7.232,
+            "p95": 18.215,
+            "p99": 21.227
+          },
+          "mtp_draft_tokens": 0,
+          "mtp_accepted_tokens": 0
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "200": 32,
+              "429": 64
+            },
+            "other_failures": 0,
+            "seconds": 36.7722,
+            "output_tokens": 6861,
+            "output_tok_s": 186.58,
+            "input_tokens": 216267,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 12290.092,
+              "p95": 27428.953,
+              "p99": 30259.595
+            },
+            "itl_ms": {
+              "p50": 16.895,
+              "p95": 185.528,
+              "p99": 202.277
+            },
+            "itl_samples": 6829,
+            "itl_mean_ms": 31.606,
+            "chunk_ms": {
+              "p50": 16.895,
+              "p95": 185.528,
+              "p99": 202.277
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 17665.084,
+              "p95": 33399.783,
+              "p99": 36238.088
+            },
+            "dispatch_ms": {
+              "p50": 7.327,
+              "p95": 17.828,
+              "p99": 20.737
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "429": 64,
+              "200": 32
+            },
+            "other_failures": 0,
+            "seconds": 35.2198,
+            "output_tokens": 6650,
+            "output_tok_s": 188.81,
+            "input_tokens": 236118,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 10515.285,
+              "p95": 27315.932,
+              "p99": 30380.548
+            },
+            "itl_ms": {
+              "p50": 16.936,
+              "p95": 189.558,
+              "p99": 199.022
+            },
+            "itl_samples": 6618,
+            "itl_mean_ms": 34.844,
+            "chunk_ms": {
+              "p50": 16.936,
+              "p95": 189.558,
+              "p99": 199.022
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 17874.859,
+              "p95": 34822.156,
+              "p99": 35160.624
+            },
+            "dispatch_ms": {
+              "p50": 7.101,
+              "p95": 18.453,
+              "p99": 21.195
+            }
+          }
+        ]
+      }
+    },
+    "qwen-3": {
+      "serial": {
+        "pooled": {
+          "requests": 32,
+          "completed": 32,
+          "status_counts": {
+            "200": 32
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 51.8874,
+          "output_tokens": 6378,
+          "output_tok_s": 122.92,
+          "input_tokens": 202708,
+          "cached_tokens": null,
+          "ttft_ms": {
+            "p50": 359.866,
+            "p95": 1503.244,
+            "p99": 1543.37
+          },
+          "itl_ms": {
+            "p50": 0.186,
+            "p95": 18.599,
+            "p99": 20.15
+          },
+          "itl_samples": 6346,
+          "itl_mean_ms": 4.905,
+          "chunk_ms": {
+            "p50": 0.186,
+            "p95": 18.599,
+            "p99": 20.15
+          },
+          "multi_token_events": 0,
+          "e2e_ms": {
+            "p50": 1129.629,
+            "p95": 4432.334,
+            "p99": 4878.846
+          },
+          "dispatch_ms": {
+            "p50": 10202.94,
+            "p95": 23732.974,
+            "p99": 23984.401
+          },
+          "mtp_draft_tokens": 5402,
+          "mtp_accepted_tokens": 4564
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 25.9363,
+            "output_tokens": 3189,
+            "output_tok_s": 122.95,
+            "input_tokens": 101354,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 359.866,
+              "p95": 1492.242,
+              "p99": 1525.248
+            },
+            "itl_ms": {
+              "p50": 0.186,
+              "p95": 18.591,
+              "p99": 20.119
+            },
+            "itl_samples": 3173,
+            "itl_mean_ms": 4.898,
+            "chunk_ms": {
+              "p50": 0.186,
+              "p95": 18.591,
+              "p99": 20.119
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 1133.359,
+              "p95": 4269.535,
+              "p99": 4758.351
+            },
+            "dispatch_ms": {
+              "p50": 10203.765,
+              "p95": 23632.765,
+              "p99": 23906.477
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 25.9511,
+            "output_tokens": 3189,
+            "output_tok_s": 122.88,
+            "input_tokens": 101354,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 357.667,
+              "p95": 1495.175,
+              "p99": 1537.278
+            },
+            "itl_ms": {
+              "p50": 0.185,
+              "p95": 18.598,
+              "p99": 20.174
+            },
+            "itl_samples": 3173,
+            "itl_mean_ms": 4.912,
+            "chunk_ms": {
+              "p50": 0.185,
+              "p95": 18.598,
+              "p99": 20.174
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 1129.629,
+              "p95": 4271.349,
+              "p99": 4754.304
+            },
+            "dispatch_ms": {
+              "p50": 10197.771,
+              "p95": 23648.44,
+              "p99": 23920.622
+            }
+          }
+        ]
+      },
+      "sessions4": {
+        "pooled": {
+          "requests": 158,
+          "completed": 158,
+          "status_counts": {
+            "200": 158
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 203.7998,
+          "output_tokens": 38950,
+          "output_tok_s": 191.12,
+          "input_tokens": 1179904,
+          "cached_tokens": null,
+          "ttft_ms": {
+            "p50": 997.22,
+            "p95": 2174.58,
+            "p99": 2657.533
+          },
+          "itl_ms": {
+            "p50": 0.188,
+            "p95": 29.597,
+            "p99": 198.425
+          },
+          "itl_samples": 38792,
+          "itl_mean_ms": 13.214,
+          "chunk_ms": {
+            "p50": 0.188,
+            "p95": 29.597,
+            "p99": 198.425
+          },
+          "multi_token_events": 0,
+          "e2e_ms": {
+            "p50": 2906.762,
+            "p95": 13226.51,
+            "p99": 15069.793
+          },
+          "dispatch_ms": {
+            "p50": 34416.789,
+            "p95": 83617.101,
+            "p99": 95247.997
+          },
+          "mtp_draft_tokens": 32030,
+          "mtp_accepted_tokens": 28203
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 101.467,
+            "output_tokens": 19208,
+            "output_tok_s": 189.3,
+            "input_tokens": 589952,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 1011.242,
+              "p95": 2205.644,
+              "p99": 2540.285
+            },
+            "itl_ms": {
+              "p50": 0.188,
+              "p95": 29.64,
+              "p99": 198.426
+            },
+            "itl_samples": 19129,
+            "itl_mean_ms": 13.234,
+            "chunk_ms": {
+              "p50": 0.188,
+              "p95": 29.64,
+              "p99": 198.426
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 2713.562,
+              "p95": 13253.516,
+              "p99": 15440.435
+            },
+            "dispatch_ms": {
+              "p50": 34405.921,
+              "p95": 82686.521,
+              "p99": 94080.47
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 102.3328,
+            "output_tokens": 19742,
+            "output_tok_s": 192.92,
+            "input_tokens": 589952,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 983.198,
+              "p95": 1911.173,
+              "p99": 2651.886
+            },
+            "itl_ms": {
+              "p50": 0.187,
+              "p95": 29.53,
+              "p99": 198.406
+            },
+            "itl_samples": 19663,
+            "itl_mean_ms": 13.195,
+            "chunk_ms": {
+              "p50": 0.187,
+              "p95": 29.53,
+              "p99": 198.406
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 3228.981,
+              "p95": 13195.447,
+              "p99": 13920.381
+            },
+            "dispatch_ms": {
+              "p50": 35222.888,
+              "p95": 83538.324,
+              "p99": 94933.185
+            }
+          }
+        ]
+      },
+      "burst96": {
+        "pooled": {
+          "requests": 192,
+          "completed": 64,
+          "status_counts": {
+            "200": 64,
+            "429": 128
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 54.9116,
+          "output_tokens": 13708,
+          "output_tok_s": 249.64,
+          "input_tokens": 389790,
+          "cached_tokens": null,
+          "ttft_ms": {
+            "p50": 8581.307,
+            "p95": 22525.863,
+            "p99": 23912.311
+          },
+          "itl_ms": {
+            "p50": 0.187,
+            "p95": 191.32,
+            "p99": 207.899
+          },
+          "itl_samples": 13644,
+          "itl_mean_ms": 22.089,
+          "chunk_ms": {
+            "p50": 0.187,
+            "p95": 191.32,
+            "p99": 207.899
+          },
+          "multi_token_events": 0,
+          "e2e_ms": {
+            "p50": 13879.935,
+            "p95": 26338.804,
+            "p99": 27470.979
+          },
+          "dispatch_ms": {
+            "p50": 6.707,
+            "p95": 17.343,
+            "p99": 19.535
+          },
+          "mtp_draft_tokens": 11246,
+          "mtp_accepted_tokens": 9933
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "200": 32,
+              "429": 64
+            },
+            "other_failures": 0,
+            "seconds": 27.2757,
+            "output_tokens": 7039,
+            "output_tok_s": 258.07,
+            "input_tokens": 187844,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 8638.702,
+              "p95": 23357.082,
+              "p99": 23927.407
+            },
+            "itl_ms": {
+              "p50": 0.187,
+              "p95": 191.179,
+              "p99": 207.853
+            },
+            "itl_samples": 7007,
+            "itl_mean_ms": 22.173,
+            "chunk_ms": {
+              "p50": 0.187,
+              "p95": 191.179,
+              "p99": 207.853
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 16929.062,
+              "p95": 25161.721,
+              "p99": 26626.954
+            },
+            "dispatch_ms": {
+              "p50": 6.725,
+              "p95": 15.642,
+              "p99": 19.127
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "200": 32,
+              "429": 64
+            },
+            "other_failures": 0,
+            "seconds": 27.6359,
+            "output_tokens": 6669,
+            "output_tok_s": 241.32,
+            "input_tokens": 201946,
+            "cached_tokens": null,
+            "ttft_ms": {
+              "p50": 8434.549,
+              "p95": 19789.561,
+              "p99": 21383.021
+            },
+            "itl_ms": {
+              "p50": 0.187,
+              "p95": 191.57,
+              "p99": 207.895
+            },
+            "itl_samples": 6637,
+            "itl_mean_ms": 22.001,
+            "chunk_ms": {
+              "p50": 0.187,
+              "p95": 191.57,
+              "p99": 207.895
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 13046.673,
+              "p95": 26809.992,
+              "p99": 27552.751
+            },
+            "dispatch_ms": {
+              "p50": 6.687,
+              "p95": 17.761,
+              "p99": 19.702
+            }
+          }
+        ]
+      }
+    },
+    "vllm-0": {
+      "serial": {
+        "pooled": {
+          "requests": 32,
+          "completed": 32,
+          "status_counts": {
+            "200": 32
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 60.5464,
+          "output_tokens": 6392,
+          "output_tok_s": 105.57,
+          "input_tokens": 202708,
+          "cached_tokens": 32640,
+          "ttft_ms": {
+            "p50": 334.082,
+            "p95": 1302.631,
+            "p99": 1319.483
+          },
+          "itl_ms": {
+            "p50": 6.767,
+            "p95": 6.915,
+            "p99": 7.055
+          },
+          "itl_samples": 6360,
+          "itl_mean_ms": 6.729,
+          "chunk_ms": {
+            "p50": 6.767,
+            "p95": 6.915,
+            "p99": 7.055
+          },
+          "multi_token_events": 2,
+          "e2e_ms": {
+            "p50": 1214.586,
+            "p95": 5317.387,
+            "p99": 6102.353
+          },
+          "dispatch_ms": {
+            "p50": 11809.096,
+            "p95": 27704.374,
+            "p99": 28051.618
+          },
+          "mtp_draft_tokens": 0,
+          "mtp_accepted_tokens": 0
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 30.3287,
+            "output_tokens": 3196,
+            "output_tok_s": 105.38,
+            "input_tokens": 101354,
+            "cached_tokens": 16320,
+            "ttft_ms": {
+              "p50": 338.571,
+              "p95": 1297.347,
+              "p99": 1315.474
+            },
+            "itl_ms": {
+              "p50": 6.768,
+              "p95": 6.906,
+              "p99": 7.034
+            },
+            "itl_samples": 3180,
+            "itl_mean_ms": 6.734,
+            "chunk_ms": {
+              "p50": 6.768,
+              "p95": 6.906,
+              "p99": 7.034
+            },
+            "multi_token_events": 2,
+            "e2e_ms": {
+              "p50": 1235.78,
+              "p95": 5034.815,
+              "p99": 5890.266
+            },
+            "dispatch_ms": {
+              "p50": 11848.074,
+              "p95": 27628.894,
+              "p99": 27992.22
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 30.2177,
+            "output_tokens": 3196,
+            "output_tok_s": 105.77,
+            "input_tokens": 101354,
+            "cached_tokens": 16320,
+            "ttft_ms": {
+              "p50": 331.263,
+              "p95": 1284.417,
+              "p99": 1311.54
+            },
+            "itl_ms": {
+              "p50": 6.767,
+              "p95": 6.921,
+              "p99": 7.06
+            },
+            "itl_samples": 3180,
+            "itl_mean_ms": 6.723,
+            "chunk_ms": {
+              "p50": 6.767,
+              "p95": 6.921,
+              "p99": 7.06
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 1211.651,
+              "p95": 5021.899,
+              "p99": 5883.099
+            },
+            "dispatch_ms": {
+              "p50": 11771.003,
+              "p95": 27528.77,
+              "p99": 27891.077
+            }
+          }
+        ]
+      },
+      "sessions4": {
+        "pooled": {
+          "requests": 158,
+          "completed": 158,
+          "status_counts": {
+            "200": 158
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 174.2306,
+          "output_tokens": 40427,
+          "output_tok_s": 232.03,
+          "input_tokens": 1179904,
+          "cached_tokens": 937856,
+          "ttft_ms": {
+            "p50": 264.916,
+            "p95": 979.329,
+            "p99": 2014.984
+          },
+          "itl_ms": {
+            "p50": 10.852,
+            "p95": 11.246,
+            "p99": 102.078
+          },
+          "itl_samples": 40269,
+          "itl_mean_ms": 11.472,
+          "chunk_ms": {
+            "p50": 10.852,
+            "p95": 11.246,
+            "p99": 102.101
+          },
+          "multi_token_events": 5,
+          "e2e_ms": {
+            "p50": 1825.314,
+            "p95": 9873.542,
+            "p99": 11680.313
+          },
+          "dispatch_ms": {
+            "p50": 27678.02,
+            "p95": 63618.395,
+            "p99": 79982.771
+          },
+          "mtp_draft_tokens": 0,
+          "mtp_accepted_tokens": 0
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 87.4992,
+            "output_tokens": 20264,
+            "output_tok_s": 231.59,
+            "input_tokens": 589952,
+            "cached_tokens": 468928,
+            "ttft_ms": {
+              "p50": 264.707,
+              "p95": 977.739,
+              "p99": 1905.823
+            },
+            "itl_ms": {
+              "p50": 10.844,
+              "p95": 11.243,
+              "p99": 101.219
+            },
+            "itl_samples": 20185,
+            "itl_mean_ms": 11.446,
+            "chunk_ms": {
+              "p50": 10.844,
+              "p95": 11.243,
+              "p99": 101.22
+            },
+            "multi_token_events": 4,
+            "e2e_ms": {
+              "p50": 1827.687,
+              "p95": 9744.879,
+              "p99": 11632.921
+            },
+            "dispatch_ms": {
+              "p50": 27770.461,
+              "p95": 63458.81,
+              "p99": 79677.792
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 86.7314,
+            "output_tokens": 20163,
+            "output_tok_s": 232.48,
+            "input_tokens": 589952,
+            "cached_tokens": 468928,
+            "ttft_ms": {
+              "p50": 265.126,
+              "p95": 974.347,
+              "p99": 1915.575
+            },
+            "itl_ms": {
+              "p50": 10.859,
+              "p95": 11.251,
+              "p99": 102.719
+            },
+            "itl_samples": 20084,
+            "itl_mean_ms": 11.498,
+            "chunk_ms": {
+              "p50": 10.859,
+              "p95": 11.251,
+              "p99": 102.719
+            },
+            "multi_token_events": 1,
+            "e2e_ms": {
+              "p50": 1822.941,
+              "p95": 9850.319,
+              "p99": 11601.313
+            },
+            "dispatch_ms": {
+              "p50": 27673.625,
+              "p95": 62734.616,
+              "p99": 78916.536
+            }
+          }
+        ]
+      },
+      "burst96": {
+        "pooled": {
+          "requests": 192,
+          "completed": 64,
+          "status_counts": {
+            "200": 192
+          },
+          "stream_error_counts": {
+            "503": 128
+          },
+          "other_failures": 0,
+          "seconds": 42.2866,
+          "output_tokens": 10853,
+          "output_tok_s": 256.65,
+          "input_tokens": 390709,
+          "cached_tokens": 209984,
+          "ttft_ms": {
+            "p50": 8010.181,
+            "p95": 15971.513,
+            "p99": 16805.966
+          },
+          "itl_ms": {
+            "p50": 16.058,
+            "p95": 99.879,
+            "p99": 130.567
+          },
+          "itl_samples": 10789,
+          "itl_mean_ms": 23.244,
+          "chunk_ms": {
+            "p50": 16.058,
+            "p95": 99.879,
+            "p99": 130.567
+          },
+          "multi_token_events": 0,
+          "e2e_ms": {
+            "p50": 11873.928,
+            "p95": 20358.19,
+            "p99": 21023.563
+          },
+          "dispatch_ms": {
+            "p50": 7.606,
+            "p95": 20.05,
+            "p99": 24.173
+          },
+          "mtp_draft_tokens": 0,
+          "mtp_accepted_tokens": 0
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {
+              "503": 64
+            },
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "200": 96
+            },
+            "other_failures": 0,
+            "seconds": 21.5805,
+            "output_tokens": 5263,
+            "output_tok_s": 243.88,
+            "input_tokens": 191103,
+            "cached_tokens": 106624,
+            "ttft_ms": {
+              "p50": 7575.297,
+              "p95": 14789.928,
+              "p99": 15799.57
+            },
+            "itl_ms": {
+              "p50": 16.033,
+              "p95": 100.029,
+              "p99": 130.268
+            },
+            "itl_samples": 5231,
+            "itl_mean_ms": 21.79,
+            "chunk_ms": {
+              "p50": 16.033,
+              "p95": 100.029,
+              "p99": 130.268
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 11603.704,
+              "p95": 17787.839,
+              "p99": 20612.595
+            },
+            "dispatch_ms": {
+              "p50": 8.957,
+              "p95": 20.572,
+              "p99": 25.63
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {
+              "503": 64
+            },
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "200": 96
+            },
+            "other_failures": 0,
+            "seconds": 20.7061,
+            "output_tokens": 5590,
+            "output_tok_s": 269.97,
+            "input_tokens": 199606,
+            "cached_tokens": 103360,
+            "ttft_ms": {
+              "p50": 8607.987,
+              "p95": 16577.826,
+              "p99": 16956.035
+            },
+            "itl_ms": {
+              "p50": 16.079,
+              "p95": 99.728,
+              "p99": 130.644
+            },
+            "itl_samples": 5558,
+            "itl_mean_ms": 24.613,
+            "chunk_ms": {
+              "p50": 16.079,
+              "p95": 99.728,
+              "p99": 130.644
+            },
+            "multi_token_events": 0,
+            "e2e_ms": {
+              "p50": 12742.988,
+              "p95": 20456.862,
+              "p99": 20658.11
+            },
+            "dispatch_ms": {
+              "p50": 6.528,
+              "p95": 17.338,
+              "p99": 21.919
+            }
+          }
+        ]
+      }
+    },
+    "vllm-3": {
+      "serial": {
+        "pooled": {
+          "requests": 32,
+          "completed": 32,
+          "status_counts": {
+            "200": 32
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 51.7174,
+          "output_tokens": 6380,
+          "output_tok_s": 123.36,
+          "input_tokens": 202708,
+          "cached_tokens": 32640,
+          "ttft_ms": {
+            "p50": 370.489,
+            "p95": 1719.025,
+            "p99": 2178.119
+          },
+          "itl_ms": {
+            "p50": 0.0,
+            "p95": 18.482,
+            "p99": 19.986
+          },
+          "itl_samples": 6348,
+          "itl_mean_ms": 4.72,
+          "chunk_ms": {
+            "p50": 17.594,
+            "p95": 19.947,
+            "p99": 20.181
+          },
+          "multi_token_events": 1666,
+          "e2e_ms": {
+            "p50": 1136.762,
+            "p95": 4300.81,
+            "p99": 4681.15
+          },
+          "dispatch_ms": {
+            "p50": 11002.396,
+            "p95": 23858.541,
+            "p99": 25016.201
+          },
+          "mtp_draft_tokens": 5388,
+          "mtp_accepted_tokens": 4586
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 26.8551,
+            "output_tokens": 3190,
+            "output_tok_s": 118.79,
+            "input_tokens": 101354,
+            "cached_tokens": 16320,
+            "ttft_ms": {
+              "p50": 370.489,
+              "p95": 2088.942,
+              "p99": 2210.547
+            },
+            "itl_ms": {
+              "p50": 0.0,
+              "p95": 18.458,
+              "p99": 20.005
+            },
+            "itl_samples": 3174,
+            "itl_mean_ms": 4.723,
+            "chunk_ms": {
+              "p50": 17.597,
+              "p95": 19.956,
+              "p99": 20.177
+            },
+            "multi_token_events": 833,
+            "e2e_ms": {
+              "p50": 1136.762,
+              "p95": 4164.996,
+              "p99": 4579.153
+            },
+            "dispatch_ms": {
+              "p50": 11977.834,
+              "p95": 24832.958,
+              "p99": 25082.836
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 16,
+            "completed": 16,
+            "status_counts": {
+              "200": 16
+            },
+            "other_failures": 0,
+            "seconds": 24.8623,
+            "output_tokens": 3190,
+            "output_tok_s": 128.31,
+            "input_tokens": 101354,
+            "cached_tokens": 16320,
+            "ttft_ms": {
+              "p50": 373.434,
+              "p95": 1433.918,
+              "p99": 1436.085
+            },
+            "itl_ms": {
+              "p50": 0.0,
+              "p95": 18.488,
+              "p99": 19.983
+            },
+            "itl_samples": 3174,
+            "itl_mean_ms": 4.717,
+            "chunk_ms": {
+              "p50": 17.591,
+              "p95": 19.912,
+              "p99": 20.181
+            },
+            "multi_token_events": 833,
+            "e2e_ms": {
+              "p50": 1138.851,
+              "p95": 4140.925,
+              "p99": 4570.359
+            },
+            "dispatch_ms": {
+              "p50": 10032.029,
+              "p95": 22833.092,
+              "p99": 23083.799
+            }
+          }
+        ]
+      },
+      "sessions4": {
+        "pooled": {
+          "requests": 158,
+          "completed": 158,
+          "status_counts": {
+            "200": 158
+          },
+          "stream_error_counts": {},
+          "other_failures": 0,
+          "seconds": 130.093,
+          "output_tokens": 39416,
+          "output_tok_s": 302.98,
+          "input_tokens": 1179904,
+          "cached_tokens": 937856,
+          "ttft_ms": {
+            "p50": 302.175,
+            "p95": 1090.678,
+            "p99": 2466.136
+          },
+          "itl_ms": {
+            "p50": 0.0,
+            "p95": 27.276,
+            "p99": 120.671
+          },
+          "itl_samples": 39258,
+          "itl_mean_ms": 8.103,
+          "chunk_ms": {
+            "p50": 25.418,
+            "p95": 119.126,
+            "p99": 152.313
+          },
+          "multi_token_events": 10248,
+          "e2e_ms": {
+            "p50": 1526.872,
+            "p95": 6888.253,
+            "p99": 8654.112
+          },
+          "dispatch_ms": {
+            "p50": 20476.681,
+            "p95": 47979.628,
+            "p99": 58999.095
+          },
+          "mtp_draft_tokens": 32589,
+          "mtp_accepted_tokens": 28589
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 64.9825,
+            "output_tokens": 19651,
+            "output_tok_s": 302.4,
+            "input_tokens": 589952,
+            "cached_tokens": 468928,
+            "ttft_ms": {
+              "p50": 302.232,
+              "p95": 1137.448,
+              "p99": 2368.224
+            },
+            "itl_ms": {
+              "p50": 0.0,
+              "p95": 27.326,
+              "p99": 120.823
+            },
+            "itl_samples": 19572,
+            "itl_mean_ms": 8.181,
+            "chunk_ms": {
+              "p50": 25.437,
+              "p95": 119.145,
+              "p99": 152.28
+            },
+            "multi_token_events": 5096,
+            "e2e_ms": {
+              "p50": 1589.302,
+              "p95": 6863.895,
+              "p99": 8556.498
+            },
+            "dispatch_ms": {
+              "p50": 20907.39,
+              "p95": 48046.512,
+              "p99": 58253.889
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {},
+            "requests": 79,
+            "completed": 79,
+            "status_counts": {
+              "200": 79
+            },
+            "other_failures": 0,
+            "seconds": 65.1105,
+            "output_tokens": 19765,
+            "output_tok_s": 303.56,
+            "input_tokens": 589952,
+            "cached_tokens": 468928,
+            "ttft_ms": {
+              "p50": 296.488,
+              "p95": 1069.659,
+              "p99": 2360.045
+            },
+            "itl_ms": {
+              "p50": 0.0,
+              "p95": 27.225,
+              "p99": 120.536
+            },
+            "itl_samples": 19686,
+            "itl_mean_ms": 8.027,
+            "chunk_ms": {
+              "p50": 25.366,
+              "p95": 119.066,
+              "p99": 152.321
+            },
+            "multi_token_events": 5152,
+            "e2e_ms": {
+              "p50": 1242.696,
+              "p95": 6889.817,
+              "p99": 8488.7
+            },
+            "dispatch_ms": {
+              "p50": 19895.131,
+              "p95": 46372.843,
+              "p99": 57643.629
+            }
+          }
+        ]
+      },
+      "burst96": {
+        "pooled": {
+          "requests": 192,
+          "completed": 64,
+          "status_counts": {
+            "200": 192
+          },
+          "stream_error_counts": {
+            "503": 128
+          },
+          "other_failures": 0,
+          "seconds": 37.6254,
+          "output_tokens": 12938,
+          "output_tok_s": 343.86,
+          "input_tokens": 377396,
+          "cached_tokens": 187136,
+          "ttft_ms": {
+            "p50": 7353.063,
+            "p95": 13104.385,
+            "p99": 16137.723
+          },
+          "itl_ms": {
+            "p50": 0.0,
+            "p95": 120.16,
+            "p99": 133.333
+          },
+          "itl_samples": 12874,
+          "itl_mean_ms": 15.214,
+          "chunk_ms": {
+            "p50": 35.716,
+            "p95": 124.761,
+            "p99": 154.099
+          },
+          "multi_token_events": 3369,
+          "e2e_ms": {
+            "p50": 9161.69,
+            "p95": 18595.375,
+            "p99": 21005.017
+          },
+          "dispatch_ms": {
+            "p50": 13.146,
+            "p95": 26.201,
+            "p99": 30.8
+          },
+          "mtp_draft_tokens": 10716,
+          "mtp_accepted_tokens": 9400
+        },
+        "trials": [
+          {
+            "trial": 1,
+            "stream_error_counts": {
+              "503": 64
+            },
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "200": 96
+            },
+            "other_failures": 0,
+            "seconds": 21.5659,
+            "output_tokens": 7349,
+            "output_tok_s": 340.77,
+            "input_tokens": 194903,
+            "cached_tokens": 92480,
+            "ttft_ms": {
+              "p50": 7653.867,
+              "p95": 14139.927,
+              "p99": 16793.374
+            },
+            "itl_ms": {
+              "p50": 0.0,
+              "p95": 119.962,
+              "p99": 130.46
+            },
+            "itl_samples": 7317,
+            "itl_mean_ms": 15.292,
+            "chunk_ms": {
+              "p50": 36.574,
+              "p95": 122.866,
+              "p99": 154.573
+            },
+            "multi_token_events": 1914,
+            "e2e_ms": {
+              "p50": 10561.16,
+              "p95": 19743.408,
+              "p99": 21286.374
+            },
+            "dispatch_ms": {
+              "p50": 13.274,
+              "p95": 26.407,
+              "p99": 30.784
+            }
+          },
+          {
+            "trial": 2,
+            "stream_error_counts": {
+              "503": 64
+            },
+            "requests": 96,
+            "completed": 32,
+            "status_counts": {
+              "200": 96
+            },
+            "other_failures": 0,
+            "seconds": 16.0595,
+            "output_tokens": 5589,
+            "output_tok_s": 348.02,
+            "input_tokens": 182493,
+            "cached_tokens": 94656,
+            "ttft_ms": {
+              "p50": 6672.181,
+              "p95": 11242.072,
+              "p99": 11914.224
+            },
+            "itl_ms": {
+              "p50": 0.0,
+              "p95": 120.631,
+              "p99": 135.951
+            },
+            "itl_samples": 5557,
+            "itl_mean_ms": 15.112,
+            "chunk_ms": {
+              "p50": 34.302,
+              "p95": 126.096,
+              "p99": 153.606
+            },
+            "multi_token_events": 1455,
+            "e2e_ms": {
+              "p50": 8289.869,
+              "p95": 15402.581,
+              "p99": 16015.701
+            },
+            "dispatch_ms": {
+              "p50": 13.018,
+              "p95": 25.923,
+              "p99": 30.829
+            }
+          }
+        ]
+      }
+    }
+  },
+  "environment": {
+    "date_utc": "2026-12-08",
+    "cloud": "Vast.ai",
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "memory_mib": 81920,
+    "driver": "615.71.09",
+    "power_limit_w": 400.0,
+    "gpus": 1,
+    "container": "nvidia/cuda:13.0.2-devel-ubuntu24.04",
+    "nvcc": "Build cuda_13.0.r13.0/compiler.36424714_0",
+    "node": "v24.11.1",
+    "pi_coding_agent": "0.80.8",
+    "dataset": "SWE-bench/SWE-smith-trajectories",
+    "dataset_revision": "08e109b4a59eaeebf80e4675cd125d42e7ac99a4",
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "model_revision": "59d61f3ce65a6d9863b86d2e96597125219dc754",
+    "precision": "BF16",
+    "qwen_c_commit": "59798af0188a3da6771bb41b454a133ba7590f16",
+    "qwen_binary_sha256": "ca188e2a374d316817433a0d0eab5fb5528c67b6cda9288061374a369e4ea4b1",
+    "weights_index_sha256": "d8d0b7ca4e61ae107e3e87a3ff21136b3ac7c789e64bb24267227ca804e04205",
+    "tokenizer_sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+    "template_sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+    "input_archive_sha256": "286b40687316fa71a0b12cd36155fd34cc7829c50f139ffec9e40fabda3cccc7",
+    "max_model_len": 32768,
+    "max_seqs": 8,
+    "max_batch_tokens": 2048,
+    "memory_fraction": 0.96,
+    "temperature": 0,
+    "max_tokens": 768,
+    "python": "3.12.3",
+    "packages": {
+      "vllm": "0.34.0",
+      "torch": "2.14.0",
+      "transformers": "5.22.2",
+      "tokenizers": "0.23.3",
+      "fastapi": "0.136.3",
+      "uvicorn": "0.56.0",
+      "triton": "3.8.0"
+    },
+    "admission": {
+      "qwen_http_max_pending": 32,
+      "qwen_worker_max_waiting": 32,
+      "vllm_max_num_queued_reqs": 32
+    },
+    "prefix_cache": {
+      "qwen": false,
+      "vllm": true,
+      "vllm_mamba_cache_mode": "align"
+    },
+    "live_qwen_sessions": [
+      {
+        "id": "flashtext-1",
+        "requests": 7,
+        "tool_executions": 6,
+        "tool_names": [
+          "bash",
+          "edit",
+          "read"
+        ],
+        "last_stop_reason": "stop"
+      },
+      {
+        "id": "markdownify-2",
+        "requests": 8,
+        "tool_executions": 7,
+        "tool_names": [
+          "bash",
+          "edit",
+          "read"
+        ],
+        "last_stop_reason": "stop"
+      }
+    ]
+  }
+}

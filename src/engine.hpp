@@ -59,14 +59,16 @@ class Engine {
 public:
     // Request slots and KV pages. A request's pages come in aligned runs of `page_group` pages,
     // which FlashAttention reads as one block of its paged cache (1 with the native kernels).
-    int slots, pages, page_group;
+    int slots, pages, page_group, prefix_entries;
     // With FlashAttention, steps without prompt rows and single-row drafts replay CUDA graphs;
     // `cuda_graphs` is how many are kept (0 issues every launch directly).
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
            bool flash_attention = false, bool recurrent_delta = false, int mtp_depth = 0,
-           int cuda_graphs = 0, int mixed_graph_buckets = 0);
+           int cuda_graphs = 0, int mixed_graph_buckets = 0, int prefix_entries = 0);
     ~Engine();
     void map_pages(int slot, const std::vector<int>& pages);
+    // Active slots come first, followed by the prefix cache's recurrent-state checkpoints.
+    void copy_prefix_state(int from, int to);
     std::vector<int> step(const Batch&, std::vector<float>* logits,
                           std::vector<MoeLayerProfile>* profile = nullptr,
                           StepPhases* phases = nullptr);

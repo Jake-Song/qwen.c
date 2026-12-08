@@ -1,0 +1,80 @@
+{
+  "dataset": "SWE-bench/SWE-smith-trajectories",
+  "revision": "08e109b4a59eaeebf80e4675cd125d42e7ac99a4",
+  "shard": "data/tool-00000-of-00008.parquet",
+  "shard_sha256": "ac76e9efe75978f83d4daec98a55604587dd58b0f1509364893b8778cbf5b487",
+  "tasks": [
+    {
+      "id": "strsimpy-1",
+      "instance_id": "luozhouyang__python-string-similarity.115acaac.func_pm_remove_cond__gch4emzr",
+      "trajectory_id": "luozhouyang__python-string-similarity.115acaac.func_pm_remove_cond__gch4emzr.8qa84d2e",
+      "repo": "swesmith/luozhouyang__python-string-similarity.115acaac",
+      "commit": "788fe145e7d65d9eaf3f5e726edca607fce4d9a1",
+      "package": "strsimpy",
+      "issue": "# SIFT4 algorithm not calculating correct distance after recent changes\n\nI noticed that the SIFT4 string similarity algorithm is no longer calculating distances correctly. This appears to be a regression from a recent change.\n\n## Reproduction\n\nI'm trying to calculate the distance between two strings using SIFT4:\n\n```python\nfrom strsimpy.sift4 import SIFT4\n\ns = SIFT4()\na = \"This is the first string\"\nb = \"And this is another string\"\noffset = 5\n\n# Expected result: 11.0\n# Actual result: 7\ndistance = s.distance(a, b, maxoffset=offset)\nprint(distance)\n```\n\nThe algorithm is returning 7 when it should be returning 11.0 for this example.\n\n## Additional Information\n\nI've also tried with another example:\n\n```python\na = \"Lorem ipsum dolor sit amet, consectetur adipiscing elit.\"\nb = \"Amet Lorm ispum dolor sit amet, consetetur adixxxpiscing elit.\"\noffset = 10\n\n# Expected result: 12.0\n# Actual result: Different value\ndistance = s.distance(a, b, maxoffset=offset)\nprint(distance)\n```\n\nIt seems that the transposition calculation and/or the early termination logic might be affected. The algorithm is supposed to account for character transpositions and have an early termination option when the distance exceeds a maximum threshold, but these features don't seem to be working correctly.\n\nHas anyone else encountered this issue? This is pretty critical for my application as I rely on accurate string similarity measurements."
+    },
+    {
+      "id": "markdownify-1",
+      "instance_id": "matthewwithanm__python-markdownify.6258f5c3.func_pm_remove_assign__lkj9fjf0",
+      "trajectory_id": "matthewwithanm__python-markdownify.6258f5c3.func_pm_remove_assign__lkj9fjf0.8qa84d2e",
+      "repo": "swesmith/matthewwithanm__python-markdownify.6258f5c3",
+      "commit": "3f4d6dae9e30e963f72dc18e6ab5e71b3aa48ee1",
+      "package": "markdownify",
+      "issue": "# Whitespace handling issue in convert_soup method\n\n## Description\n\nWhen converting HTML to Markdown, there's an issue with whitespace handling in the `convert_soup` method. The method is not properly removing leading whitespace in certain cases.\n\nI noticed that when converting HTML with specific whitespace patterns, the output markdown doesn't match the expected format. The whitespace at the beginning of elements is being preserved when it should be stripped in certain conditions.\n\nFor example, when an element has a previous sibling that should have whitespace removed outside of it, or when the parent element should have whitespace removed inside and there's no previous sibling, the leading whitespace is still present in the output.\n\nThis affects the formatting of the resulting markdown, especially in cases where precise whitespace control is needed for proper rendering."
+    },
+    {
+      "id": "flashtext-1",
+      "instance_id": "vi3k6i5__flashtext.b316c7e9.func_pm_ctrl_invert_if__u4vujemy",
+      "trajectory_id": "vi3k6i5__flashtext.b316c7e9.func_pm_ctrl_invert_if__u4vujemy.8qa84d2e",
+      "repo": "swesmith/vi3k6i5__flashtext.b316c7e9",
+      "commit": "0d93d40e063169ec3baec834dd51f2cf63e69118",
+      "package": "flashtext",
+      "issue": "# KeywordProcessor's `in` operator not working correctly\n\nI found an issue with the `in` operator in the KeywordProcessor class. It doesn't correctly check if a keyword exists in the processor.\n\n## Reproduction\n\nHere's a simple example that demonstrates the issue:\n\n```python\nfrom flashtext import KeywordProcessor\n\n# Create a keyword processor\nkeyword_processor = KeywordProcessor()\n\n# Add some keywords\nkeyword_processor.add_keyword('j2ee', 'Java')\nkeyword_processor.add_keyword('colour', 'color')\n\n# This should return True but returns False\nprint('j2ee' in keyword_processor)  # Returns False incorrectly\n\n# The get_keyword method still works correctly\nprint(keyword_processor.get_keyword('j2ee'))  # Returns 'Java' correctly\n```\n\nThe `in` operator should return `True` when checking if a keyword exists in the processor, but it's returning `False` even though the keyword is definitely there.\n\nThe same issue happens with case-sensitive keyword processors:\n\n```python\n# Case sensitive processor\ncase_sensitive_processor = KeywordProcessor(case_sensitive=True)\ncase_sensitive_processor.add_keyword('Python', 'Programming')\n\n# This should return True but returns False\nprint('Python' in case_sensitive_processor)  # Returns False incorrectly\n```\n\nThe `get_keyword` method and dictionary-style access with `processor[keyword]` still work correctly, but the `in` operator is broken."
+    },
+    {
+      "id": "flashtext-2",
+      "instance_id": "vi3k6i5__flashtext.b316c7e9.func_pm_ctrl_shuffle__ath4kd3o",
+      "trajectory_id": "vi3k6i5__flashtext.b316c7e9.func_pm_ctrl_shuffle__ath4kd3o.8qa84d2e",
+      "repo": "swesmith/vi3k6i5__flashtext.b316c7e9",
+      "commit": "f8f69f5a2f9ce6bc9ba9cf4b41583cda1ae030ef",
+      "package": "flashtext",
+      "issue": "# `get_all_keywords` method is broken and returns undefined variable\n\nWhen trying to use the `get_all_keywords` method of the `KeywordProcessor` class, it fails with an undefined variable error.\n\n## Steps to reproduce\n\n```python\nfrom flashtext import KeywordProcessor\n\nkeyword_processor = KeywordProcessor()\nkeyword_processor.add_keyword('j2ee', 'Java')\nkeyword_processor.add_keyword('colour', 'color')\n\n# This fails:\nall_keywords = keyword_processor.get_all_keywords()\n```\n\n## Error\n\nWhen running the above code, I get the following error:\n\n```\nNameError: name 'terms_present' is not defined\n```\n\nThe method tries to use a variable `terms_present` before it's defined. It seems like the method implementation is in the wrong order, with the code trying to use the variable before initializing it.\n\n## Expected behavior\n\nThe method should return a dictionary of all keywords in the processor. For the example above, it should return:\n\n```python\n{'colour': 'color', 'j2ee': 'Java'}\n```\n\nThis was tested with the latest version of flashtext."
+    },
+    {
+      "id": "markdownify-2",
+      "instance_id": "matthewwithanm__python-markdownify.6258f5c3.func_pm_ctrl_shuffle__u8j5kocu",
+      "trajectory_id": "matthewwithanm__python-markdownify.6258f5c3.func_pm_ctrl_shuffle__u8j5kocu.8qa84d2e",
+      "repo": "swesmith/matthewwithanm__python-markdownify.6258f5c3",
+      "commit": "de785748c260fea324ca0314aeb1fe798a5bc0f6",
+      "package": "markdownify",
+      "issue": "# Code blocks in pre tags not working correctly\n\nI'm having an issue with the `convert_pre` method in the `MarkdownConverter` class. It seems like the code is not executing in the correct order, causing errors when trying to convert HTML `<pre>` tags to markdown code blocks.\n\n## Steps to Reproduce\n\nHere's a simple example that fails:\n\n```python\nfrom markdownify import markdownify as md\n\n# This fails with an error\nmd('<pre>test code</pre>')\n```\n\n## Expected Results\n\nThe code should convert the HTML `<pre>` tag to a markdown code block:\n\n```\n```\ntest code\n```\n```\n\n## Actual Results\n\nInstead, I get an error:\n\n```\nUnboundLocalError: local variable 'code_language' referenced before assignment\n```\n\nThe issue seems to be in the `convert_pre` method where the code is trying to use the `code_language` variable before it's defined. This also affects code blocks with language specifications:\n\n```python\n# This also fails\nmd('<pre class=\"python\">test code</pre>', code_language_callback=lambda el: el['class'][0] if el.has_attr('class') else None)\n```\n\n## Additional Information\n\nThis happens with both simple pre tags and pre tags with code inside them. The error occurs because the return statement is executed before the variable initialization, which means the code never gets to set the `code_language` variable."
+    },
+    {
+      "id": "strsimpy-2",
+      "instance_id": "luozhouyang__python-string-similarity.115acaac.func_pm_remove_assign__w2a8939s",
+      "trajectory_id": "luozhouyang__python-string-similarity.115acaac.func_pm_remove_assign__w2a8939s.8qa84d2e",
+      "repo": "swesmith/luozhouyang__python-string-similarity.115acaac",
+      "commit": "d181b6b7f3da263c3d5fb874645d74eeedae17a3",
+      "package": "strsimpy",
+      "issue": "WeightedLevenshtein distance calculation broken\n\nI noticed that the WeightedLevenshtein distance calculation in strsimpy is no longer working correctly. When trying to calculate the distance between strings, it seems to be producing incorrect results or errors.\n\nExample:\n\n```python\nfrom strsimpy.weighted_levenshtein import WeightedLevenshtein\n\n# Create a weighted levenshtein instance\nwl = WeightedLevenshtein()\n\n# Try to calculate distances\ns0 = ''\ns1 = ''\ns2 = '上海'\ns3 = '上海市'\n\n# This fails\nresult = wl.distance(s2, s3)\nprint(f\"Distance between '{s2}' and '{s3}': {result}\")\n```\n\nWhen running this code, I get a NameError: `name 's0i' is not defined` instead of the expected distance calculation.\n\nI also tried with other string combinations:\n- Empty strings to empty strings\n- Empty strings to non-empty strings\n- Non-empty strings to other non-empty strings\n\nNone of these work correctly with the current implementation.\n\nThis used to work in previous versions, but something seems to have broken the core distance calculation logic in the WeightedLevenshtein class."
+    },
+    {
+      "id": "schedule-1",
+      "instance_id": "dbader__schedule.82a43db1.func_pm_remove_assign__p3fap6yd",
+      "trajectory_id": "dbader__schedule.82a43db1.func_pm_remove_assign__p3fap6yd.8qa84d2e",
+      "repo": "swesmith/dbader__schedule.82a43db1",
+      "commit": "ff2e953430e628fd8d25b31d60b275331af6c3e2",
+      "package": "schedule",
+      "issue": "# Job.until() method fails when using string format for until time\n\n## Description\n\nI've discovered an issue with the `until()` method in the `Job` class when using a string format for the until time. When trying to schedule a job with a string-formatted end time, the code crashes with an `UnboundLocalError`.\n\n## Steps to reproduce:\n\n1. Create a job using the scheduler\n2. Call the `until()` method with a string date/time format\n3. Observe the error\n\n## Example code to reproduce:\n\n```python\nimport schedule\nimport time\n\ndef job_function():\n    print(\"Hello, world!\")\n\n# This will fail\nschedule.every(1).minutes.until(\"2023-12-31 23:59:59\").do(job_function)\n\n# Try to run pending jobs\nschedule.run_pending()\n```\n\n## Error message:\n\n```\nUnboundLocalError: local variable 'cancel_after' referenced before assignment\n```\n\n## Root Cause\n\nThe issue appears to be in the `until()` method implementation in the `Job` class. When a string is passed to the method, the code tries to use a variable `cancel_after` before it's been defined.\n\nThis happens specifically in the code block that handles string format times, where there's a reference to `cancel_after` before it's been assigned a value.\n\n## Affected versions\nLatest version as of this report\n\nI've verified this happens with all string format options that should be supported:\n- \"%Y-%m-%d %H:%M:%S\"\n- \"%Y-%m-%d %H:%M\"\n- \"%Y-%m-%d\"\n- \"%H:%M:%S\"\n- \"%H:%M\""
+    },
+    {
+      "id": "schedule-2",
+      "instance_id": "dbader__schedule.82a43db1.func_pm_remove_cond__bq1odfmy",
+      "trajectory_id": "dbader__schedule.82a43db1.func_pm_remove_cond__bq1odfmy.8qa84d2e",
+      "repo": "swesmith/dbader__schedule.82a43db1",
+      "commit": "9e7cd3946ee5713d42d4e76b8871be02cc7ec690",
+      "package": "schedule",
+      "issue": "# until() method in Job class doesn't handle timedelta, time, or string formats anymore\n\n## Description\n\nAfter updating to the latest version, I noticed that the `until()` method in the `Job` class no longer accepts several time formats that used to work. This is causing my scheduled jobs to fail with a TypeError.\n\nWhen trying to use the following formats with `until()`:\n- datetime.timedelta\n- datetime.time\n- string formats (like \"10:30\" or \"2023-01-01 10:30\")\n\nI get the following error:\n```\nTypeError: '<' not supported between instances of 'datetime.datetime' and 'datetime.time'\n```\n\n## Reproduction\n\nHere's a simple example that demonstrates the issue:\n\n```python\nimport schedule\nimport datetime\n\ndef my_job():\n    print(\"Running job...\")\n\n# These all fail now\nschedule.every().day.until(datetime.time(12, 30)).do(my_job)\nschedule.every().day.until(datetime.timedelta(days=1)).do(my_job)\nschedule.every().day.until(\"10:30\").do(my_job)\n```\n\nThe only format that still works is passing a datetime.datetime object directly:\n\n```python\n# This still works\nschedule.every().day.until(datetime.datetime(2023, 1, 1, 10, 30)).do(my_job)\n```\n\nThis used to work in previous versions but now fails with the TypeError. The issue appears to be that the code that handled these different time formats was removed, but the validation at the end still expects them to work."
+    }
+  ]
+}

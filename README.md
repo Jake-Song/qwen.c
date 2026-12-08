@@ -41,6 +41,10 @@ printf '%s\n' '{"id":"first","input_ids":[9707,0],"max_new_tokens":12}' | ./qwen
 
 `--mtp-k K`는 한 번의 검증에 제안할 **draft 토큰 수**입니다. 기본값은 0이고, 1부터 8까지 지정하면 체크포인트의 BF16 MTP 헤드를 로드합니다. 헤드는 직전 hidden state와 다음 토큰의 임베딩을 결합해 초안을 만듭니다. 본 모델은 초안을 한 번에 검증하고, 연속해서 일치한 토큰과 본 모델이 선택한 다음 토큰을 반환합니다. `K=3`이면 한 라운드에서 최대 4토큰을 반환합니다. 샘플링에서는 두 모델이 같은 출력 위치에 같은 난수를 사용합니다. EOS, 요청별 출력 상한과 남은 배치 공간에 따라 라운드가 짧아질 수 있습니다. [vLLM의 Qwen3.5 MTP 헤드 구현](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/qwen3_5_mtp.py)
 
+`--prefix-cache 16`은 같은 워커에서 요청 간에 공통 프롬프트를 재사용하도록 GPU 체크포인트를 최대 16개 보관합니다. 기본값은 `0`입니다. HTTP 서버에서는 이 옵션을 `--` 뒤에 전달합니다. 캐시는 첫 KV 블록 경계, 이후 1,024토큰 경계, 마지막 입력 행 앞의 완전한 블록과 블록에 맞춰 끝나는 프롬프트 끝에 KV 페이지와 DeltaNet 순환 상태·합성곱 이력을 보관합니다. 새 요청은 토큰 ID가 일치하는 가장 긴 체크포인트에서 prefill을 재개합니다. MTP를 사용하면 초안 KV가 참조한 다음 입력 토큰도 일치해야 합니다. 생성된 응답은 다음 요청의 프롬프트로 들어온 뒤 캐시 대상이 됩니다.
+
+체크포인트 수는 GPU 메모리 예산 안에서 정해집니다. 공간이 필요하면 가장 오래 사용하지 않은 체크포인트부터 해제하며, 실행 중인 요청이 읽는 KV 페이지는 그 요청이 반환할 때까지 유지합니다. HTTP 응답의 `usage.prompt_tokens_details.cached_tokens`는 해당 요청에서 실제로 건너뛴 입력 토큰 수입니다. 스트리밍에서는 `stream_options.include_usage`를 켜면 확인할 수 있습니다. 캐시 적중은 한 배치에 함께 들어가는 요청을 바꿀 수 있습니다. A100에서 캐시를 끄고 같은 입력을 3행과 64행 배치로 처리했을 때 첫 DeltaNet 입력 행렬곱부터 BF16 값이 달라져 다음 토큰이 바뀐 사례를 확인했습니다. [캐시 검증 테스트](tests/prefix_cache.py) · [A100 검증과 배치별 로짓](benchmarks/a100-prefix-cache-validation.json)
+
 라우팅된 전문가 행렬곱은 Tensor Core 커널이 GPU에 기록된 실제 타일 수를 읽어 그만큼만 계산합니다. 층마다 타일 수를 CPU로 읽지 않으므로 `--moe-exact-tiles`는 더 이상 필요하지 않으며, 예전 명령과의 호환을 위해 옵션만 받습니다.
 
 `--flash-attention` 경로는 프롬프트 행이 없는 스텝(디코드와 MTP 검증)과 한 행씩 처리하는 MTP 초안을 CUDA Graph로 재생합니다. 그래프 키는 행 수, 세그먼트 수, 출력 수와 FlashAttention의 split 배치입니다. 같은 키가 두 번째로 나올 때 캡처하고, `--cuda-graphs N`개까지 보관합니다(기본 256, 최근에 덜 쓴 것부터 해제, `0`이면 끔). 40층 스텝 그래프 하나는 GPU 메모리를 약 6 MiB 씁니다. `--memory-fraction 0.98`처럼 남는 메모리가 적으면 `N`을 줄입니다.
@@ -179,6 +183,8 @@ python tools/benchmark.py --model model --output /tmp/benchmark.json
 - `--profile-phases`: 스텝 유형별·층 종류별 GPU 시간 측정
 
 ### 서빙 벤치마크
+
+접두사 캐시 도입 전의 qwen.c와 vLLM을 비교하기 위해 Pi 코딩 에이전트가 SWE-smith 오류 수정 과제 8개에서 만든 요청 79개를 Vast.ai A100 SXM4 80GB에서 재생했습니다. qwen.c와 vLLM의 MTP 끔·켬을 비교하고, 단일 요청·동시 4세션·96요청 버스트에서 출력 처리량, TTFT, ITL, HTTP 및 스트림 내부의 거절 코드를 측정했습니다. [측정 결과와 재현 방법](benchmarks/a100-pi-coding.md) · [코딩 입력](benchmarks/pi-coding-inputs.tar.gz)
 
 실행 중인 HTTP 서버에 부하를 걸어 처리량과 지연(p50/p95)을 측정합니다.
 
