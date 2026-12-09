@@ -58,8 +58,11 @@ class Worker {
         }
         return {{"type", "stats"},
                 {"id", id},
-                {"waiting", waiting.size()},
+                {"waiting", waiting.size() + scheduler.suspended_count()},
+                {"suspended", scheduler.suspended_count()},
                 {"running", scheduler.running()},
+                {"preemptions", scheduler.preemptions},
+                {"recomputed_tokens", scheduler.recomputed_tokens},
                 {"free_pages", scheduler.free_pages()},
                 {"free_slots", scheduler.free_slots()},
                 {"steps", std::move(steps)},
@@ -105,7 +108,7 @@ public:
     Worker(Engine& engine, const Config& config, const Options& options)
         : engine(engine), config(config), options(options),
           scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min) {}
-    bool idle() const { return scheduler.running() == 0; }
+    bool idle() const { return !scheduler.has_work(); }
     void add_input_time(double seconds) { counters.input_seconds += seconds; }
 
     void command(const std::string& line) {
@@ -144,7 +147,8 @@ public:
                 if (r.limit && Scheduler::required_pages(r) > engine.pages)
                     throw std::runtime_error("request exceeds the entire KV pool");
 
-                if (r.limit && int(waiting.size()) >= options.max_waiting) {
+                if (r.limit &&
+                    int(waiting.size()) + scheduler.suspended_count() >= options.max_waiting) {
                     error(id, "queue_full", "worker waiting queue is full");
                     return;
                 }
@@ -272,6 +276,7 @@ void serve(Engine& engine, const Config& config, const Options& options) {
     emit({{"type", "ready"},
           {"slots", engine.slots},
           {"pages", engine.pages},
+          {"prefix_block_tokens", engine.prefix_block_tokens},
           {"max_context", options.context}});
     std::cout.flush();
     while (!input.eof || !worker.idle()) {

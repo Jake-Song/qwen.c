@@ -598,8 +598,7 @@ struct Engine::Impl {
         size_t reserve = size_t((1.0 - memory_fraction) * total);
         size_t available = free > reserve ? free - reserve : 0;
         size_t full = std::count(c.full.begin(), c.full.end(), true), linear = layers.size() - full;
-        size_t slot_cost = linear * (size_t(c.value_heads) * c.dk * c.dv * sizeof(float) +
-                                     size_t(c.channels()) * (c.conv - 1) * sizeof(B));
+        size_t slot_cost = linear * gdn_checkpoint_bytes(c);
         size_t page_cost = (full + (mtp_depth > 0)) * 2 * c.kvwidth() * page_size * sizeof(B);
 
         if (page_cost * page_stride + slot_cost > available)
@@ -1011,7 +1010,8 @@ Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, doubl
                                   recurrent_delta, mtp_depth, cuda_graphs, mixed_graph_buckets,
                                   prefix_entries)),
       slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group),
-      prefix_entries(impl->prefix_entries) {}
+      prefix_entries(impl->prefix_entries),
+      prefix_block_tokens(prefix_checkpoint_tokens(model.c, page_group)) {}
 Engine::~Engine() = default;
 size_t Engine::used_memory() const {
     size_t free, total;
@@ -1034,25 +1034,28 @@ GraphStats Engine::mixed_graph_stats() const {
     }
     return stats;
 }
-void Engine::map_pages(int slot, const std::vector<int>& pages) {
+void Engine::map_pages(int slot, const std::vector<int>& pages, size_t first) {
     auto& e = *impl;
 
-    if (pages.size() > size_t(e.page_stride))
-        throw std::logic_error("more KV pages than a request can use");
+    if (first > pages.size() || pages.size() > size_t(e.page_stride))
+        throw std::logic_error("invalid KV page table range");
 
     if (e.flash) {
         const size_t group = e.page_group;
-
-        for (size_t i = 0; i < pages.size(); ++i)
-            if (pages.size() % group || pages[i - i % group] % group ||
-                pages[i] != pages[i - i % group] + int(i % group))
+        auto& mapped = e.slot_pages.at(slot);
+        if ((first && mapped.size() != first) || first % group || pages.size() % group)
+            throw std::logic_error("invalid FlashAttention block table extension");
+        for (size_t i = first; i < pages.size(); ++i)
+            if (pages[i - i % group] % group || pages[i] != pages[i - i % group] + int(i % group))
                 throw std::logic_error("FlashAttention needs KV pages in aligned blocks");
 
-        e.slot_pages.at(slot) = pages;
+        mapped.resize(first);
+        mapped.insert(mapped.end(), pages.begin() + first, pages.end());
     }
 
-    CUDA(cudaMemcpy(e.page_table.p + size_t(slot) * e.page_stride, pages.data(),
-                    pages.size() * sizeof(int), cudaMemcpyHostToDevice));
+    if (first < pages.size())
+        CUDA(cudaMemcpy(e.page_table.p + size_t(slot) * e.page_stride + first, pages.data() + first,
+                        (pages.size() - first) * sizeof(int), cudaMemcpyHostToDevice));
 }
 
 void Engine::copy_prefix_state(int from, int to) {

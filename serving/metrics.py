@@ -87,6 +87,12 @@ class WorkerCollector:
             None,
             {"": stats["output_tokens"]},
         )
+        for key, description in (
+            ("preemptions", "Requests suspended to reclaim KV blocks."),
+            ("recomputed_tokens", "Previously processed input rows replayed after preemption."),
+        ):
+            if key in stats:
+                yield counter(f"qwen_worker_{key}", description, None, {"": stats[key]})
         if prefix := stats.get("prefix_cache"):
             for key in ("hits", "cached_tokens", "evictions"):
                 yield counter(

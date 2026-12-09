@@ -131,6 +131,8 @@ COUNTERS = (
     "qwen_worker_host_seconds",
     "qwen_worker_rows",
     "qwen_worker_output_tokens",
+    "qwen_worker_preemptions",
+    "qwen_worker_recomputed_tokens",
     "qwen_worker_mtp_verifications",
     "qwen_worker_mtp_proposed",
     "qwen_worker_mtp_eligible",
@@ -208,6 +210,9 @@ def worker_summary(counters, window):
         "decode_requests_per_decoding_step": ratio(rows.get("decode", 0), decoding_steps, 2),
         "output_tokens": counters["qwen_worker_output_tokens"].get(""),
     }
+    for key in ("preemptions", "recomputed_tokens"):
+        if values := counters.get(f"qwen_worker_{key}"):
+            summary[key] = values[""]
     verifications = counters.get("qwen_worker_mtp_verifications", {}).get("", 0)
     proposed = counters.get("qwen_worker_mtp_proposed", {})
     if verifications and proposed:

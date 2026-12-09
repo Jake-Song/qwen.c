@@ -11,11 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_worker(directory):
-    binary = directory / "qwen35"
-    host_sources = [
-        path for path in sorted((ROOT / "src").glob("*.cpp")) if path.name != "checkpoint.cpp"
-    ]
+def build_test_binary(binary, sources):
     subprocess.run(
         [
             os.environ.get("CXX", "c++"),
@@ -23,7 +19,7 @@ def build_worker(directory):
             "-pthread",
             "-Isrc",
             "-Ithird_party",
-            *host_sources,
+            *sources,
             "tests/serving_engine.cpp",
             "-o",
             str(binary),
@@ -31,6 +27,14 @@ def build_worker(directory):
         cwd=ROOT,
         check=True,
     )
+
+
+def build_worker(directory):
+    binary = directory / "qwen35"
+    host_sources = [
+        path for path in sorted((ROOT / "src").glob("*.cpp")) if path.name != "checkpoint.cpp"
+    ]
+    build_test_binary(binary, host_sources)
     return [
         str(binary),
         "--serve",
@@ -263,6 +267,92 @@ def sse_data(body):
     return [line[6:] for line in body.decode().splitlines() if line.startswith("data: ")]
 
 
+def check_preemption_parity(binary, directory):
+    # With four physical blocks for two requests, both reach a boundary after emitting tokens.
+    # Replaying must preserve teacher inputs, RNG offsets and every already-written logit row.
+    for depth in (0, 3):
+        jobs = [
+            {
+                "id": i,
+                "input_ids": [1, 3, 2, 6] * 4,
+                "max_new_tokens": 23,
+                "temperature": 0.7,
+                "seed": 73 + i,
+            }
+            for i in range(4)
+        ]
+        jobs[1]["teacher_ids"] = [i % 7 for i in range(23)]
+        data = "".join(json.dumps(row) + "\n" for row in jobs)
+        reference = None
+        for fraction in ("1", "0.5"):
+            dump = directory / f"preemption-{depth}-{fraction}"
+            report = directory / "preemption.json"
+            args = [
+                binary,
+                "--model",
+                "fixture",
+                "--max-context",
+                "64",
+                "--max-seqs",
+                "2",
+                "--max-batch-tokens",
+                "8",
+                "--mtp-k",
+                str(depth),
+                "--ignore-eos",
+                "--dump-logits",
+                str(dump),
+                "--metrics",
+                str(report),
+                "--memory-fraction",
+                fraction,
+            ]
+            proc = subprocess.run(
+                args, input=data, text=True, capture_output=True, check=True, timeout=15
+            )
+            outputs = {row["id"]: row for row in map(json.loads, proc.stdout.splitlines())}
+            assert len(outputs) == len(jobs)
+            logits = [(dump / f"{i}.f32").read_bytes() for i in range(len(jobs))]
+            assert all(len(row) == 23 * 7 * 4 for row in logits)
+            trial = json.loads(report.read_text())["trials"][0]
+            if reference is None:
+                assert trial["preemptions"] == 0
+                reference = outputs, logits
+            else:
+                assert trial["preemptions"] > 0 and trial["recomputed_tokens"] > 0
+                assert (outputs, logits) == reference
+
+
+async def check_stream_preemption(command):
+    from prefix_cache import worker
+
+    for shared in (0, 1088):
+        flags = [
+            "--max-context",
+            str(shared + 64),
+            "--max-batch-tokens",
+            "256",
+            "--memory-fraction",
+            "0.5",
+            "--mtp-k",
+            "3",
+        ]
+        async with worker(command + flags, int(bool(shared))) as client:
+            if shared:
+                await client.generate([("seed", [6] * (shared + 1), 1)])
+            jobs = [(key, [6] * (shared + 16), 23) for key in ("first", "second")]
+            rows = await client.generate(jobs)
+            assert all(
+                row["tokens"] == [6] * 23 and row["cached"] == shared for row in rows.values()
+            )
+            stats = await client.stats()
+            assert stats["preemptions"] == 1 and stats["recomputed_tokens"] > shared
+            assert stats["output_tokens"] == 46 + bool(shared)
+            assert stats["suspended"] == stats["waiting"] == stats["running"] == 0
+            assert stats["free_slots"] == 2 and stats["free_pages"] == shared // 16 + 4
+            assert stats["prefix_cache"]["cached_tokens"] == 2 * shared
+
+
 def check_parity(binary, model):
     """Compare streamed IDs with CLI generation on identical greedy single-request steps."""
     command = [
@@ -294,11 +384,15 @@ def check_parity(binary, model):
 async def check_http_cache(command):
     from serving.app import create_app
 
-    app = create_app("fixture", command + ["--prefix-cache", "4"], tokenizer_fixture)
+    app = create_app(
+        "fixture",
+        command + ["--prefix-cache", "4", "--max-context", "2048", "--max-batch-tokens", "512"],
+        tokenizer_fixture,
+    )
     body = {
         "model": "fixture",
         "max_tokens": 4,
-        "messages": [{"role": "user", "content": " ".join(["long"] * 33)}],
+        "messages": [{"role": "user", "content": " ".join(["long"] * 1089)}],
     }
     async with app.router.lifespan_context(app):
         for index, stream in enumerate([False, True, False]):
@@ -309,10 +403,10 @@ async def check_http_cache(command):
             assert status == 200, raw
             result = json.loads(sse_data(raw)[-2]) if stream else json.loads(raw)
             usage = result["usage"]
-            assert usage["prompt_tokens"] == 33
-            assert usage["prompt_tokens_details"]["cached_tokens"] == (32 if index else 0)
+            assert usage["prompt_tokens"] == 1089
+            assert usage["prompt_tokens_details"]["cached_tokens"] == (1088 if index else 0)
         status, metrics = await request(app, "/metrics")
-        assert status == 200 and b"qwen_worker_prefix_cache_cached_tokens_total 64.0" in metrics
+        assert status == 200 and b"qwen_worker_prefix_cache_cached_tokens_total 2176.0" in metrics
 
 
 async def check_http(command):
@@ -451,16 +545,29 @@ def main():
     )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
+        allocation_test = Path(tmp) / "kv-allocation"
+        build_test_binary(allocation_test, ["src/scheduler.cpp", "tests/kv_allocation.cpp"])
+        subprocess.run([allocation_test], check=True, timeout=60)
         command = build_worker(Path(tmp))
         check_slot_defaults(command[0], Path(tmp))
         check_mtp_scheduler(command[0], Path(tmp))
+        check_preemption_parity(command[0], Path(tmp))
+        asyncio.run(check_stream_preemption(command))
         asyncio.run(check_native(command + ["--mtp-k", "3"]))
         asyncio.run(check_native(command))
         check_parity(command[0], "fixture")
-        from prefix_cache import command as prefix_command, verify
+        from prefix_cache import check_logits
+        from prefix_cache import command as prefix_command
+        from prefix_cache import verify
 
-        for depth in (0, 3):
-            asyncio.run(verify(prefix_command(command[0], "fixture", 16), 16, depth))
+        block = 1088
+        for flash in (False, True):
+            prefix_args = prefix_command(command[0], "fixture", block)
+            if flash:
+                prefix_args.append("--flash-attention")
+            for depth in (0, 3):
+                asyncio.run(verify(prefix_args, block, depth))
+                check_logits(command[0], "fixture", block, depth, flash)
         print("Native online scheduler checks passed")
         if not args.native_only:
             import sys

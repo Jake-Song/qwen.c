@@ -7,7 +7,6 @@
 #include <type_traits>
 
 namespace delta_chunk {
-constexpr int width = 64;
 
 struct Run {
     int first_chunk, count, slot, position;

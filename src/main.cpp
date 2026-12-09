@@ -235,8 +235,8 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
                          [&](size_t a, size_t b) { return req[a].limit > req[b].limit; });
     }
 
-    while (next < req.size() || scheduler.running()) {
-        while (next < req.size() && scheduler.free_slots()) {
+    while (next < req.size() || scheduler.has_work()) {
+        while (next < req.size()) {
             const size_t index = order[next];
             const auto& r = req[index];
             if (!r.limit) {
@@ -253,7 +253,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
             ++next;
         }
 
-        if (!scheduler.running())
+        if (!scheduler.has_work())
             continue;
 
         max_active = std::max(max_active, scheduler.running());
@@ -374,6 +374,8 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         {"seconds", seconds},
         {"input_tokens", inputs},
         {"prefix_cache", scheduler.prefix_stats()},
+        {"preemptions", scheduler.preemptions},
+        {"recomputed_tokens", scheduler.recomputed_tokens},
         {"output_tokens", outputs},
         {"output_tokens_per_second", outputs / seconds},
         {"steps", steps},

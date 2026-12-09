@@ -42,6 +42,7 @@ class Client:
             e = await self.read()
             row = results[e["id"]]
             if e["type"] == "admitted":
+                assert "cached" not in row, e
                 row["cached"] = e["cached_tokens"]
             elif e["type"] == "token":
                 row["tokens"].append(e["token"])
@@ -72,6 +73,7 @@ async def worker(command, entries):
         client = Client(proc)
         ready = await client.read()
         assert ready["type"] == "ready", ready
+        client.prefix_block = ready["prefix_block_tokens"]
         yield client
     finally:
         proc.stdin.close()
@@ -91,6 +93,8 @@ async def verify(command, block, depth):
         [("solo_a", base + [1, 3, 6], 6)],
         [("solo_b", base + [1, 4, 1], 6)],
         [("different", [6] * (2 * block + 2), 6)],
+        [("different_parent", [6] + base[1:] + [1, 1], 6)],
+        [("short", base[: block - 1], 1)],
     ]
     command = [*command, "--mtp-k", str(depth)]
     reference = {}
@@ -98,6 +102,7 @@ async def verify(command, block, depth):
     for capacity in (0, 8):
         results = {}
         async with worker(command, capacity) as client:
+            assert client.prefix_block == block
             for jobs in groups:
                 results.update(await client.generate(jobs))
                 if depth and jobs[0][0] == "repeat":
@@ -143,6 +148,8 @@ async def verify(command, block, depth):
             "solo_a": 2 * block,
             "solo_b": 2 * block,
             "different": 0,
+            "different_parent": 0,
+            "short": 0,
             "aligned_seed": 0,
             "extension": 2 * block,
             "new_guard": block if depth else 2 * block,
@@ -242,10 +249,10 @@ def command(binary, model, block):
 def check_logits(binary, model, block, depth, flash):
     # Force identical input histories and batch geometry. A warm request must produce the
     # same full-vocabulary logits as recomputing every layer from position zero.
-    prompt = [1 + i % 23 for i in range(1024 + 2 * block + 3)]
-    request = {"input_ids": prompt, "teacher_ids": [7, 8, 9], "max_new_tokens": 3}
+    prompt = [1 + i % 4 for i in range(2 * block + 3)]
+    request = {"input_ids": prompt, "teacher_ids": [6, 4, 2], "max_new_tokens": 3}
     branch = prompt.copy()
-    branch[1025] += 1
+    branch[block + 1] += 1
     data = "".join(
         json.dumps({**request, "id": i, "input_ids": ids}) + "\n"
         for i, ids in enumerate((prompt, prompt, branch))
@@ -263,7 +270,7 @@ def check_logits(binary, model, block, depth, flash):
                 "--max-seqs",
                 "1",
                 "--max-context",
-                str(len(prompt) + 3),
+                str(3 * block),
                 "--max-batch-tokens",
                 str(block),
                 "--mtp-k",
@@ -280,7 +287,7 @@ def check_logits(binary, model, block, depth, flash):
             subprocess.run(args, input=data, text=True, check=True, stdout=subprocess.DEVNULL)
             cache = json.loads(metrics.read_text())["trials"][0]["prefix_cache"]
             assert cache["hits"] == (2 if capacity else 0)
-            assert cache["cached_tokens"] == (2048 + 2 * block if capacity else 0)
+            assert cache["cached_tokens"] == (3 * block if capacity else 0)
             cold, warm, fork = [(dump / f"{i}.f32").read_bytes() for i in (0, 1, 2)]
             assert warm and warm == cold, "a warm repeat changed the teacher-forced logits"
             if expected is None:
@@ -288,9 +295,14 @@ def check_logits(binary, model, block, depth, flash):
             else:
                 assert (warm, fork) == expected, "prefix caching changed the cold-reference logits"
     print(
-        f"K={depth}: full-vocabulary logits match byte-for-byte across a 1,024-token checkpoint.",
+        f"K={depth}: full-vocabulary logits match byte-for-byte across {block}-token checkpoints.",
         flush=True,
     )
+
+
+async def checkpoint_size(cmd):
+    async with worker(cmd, 1) as client:
+        return client.prefix_block
 
 
 if __name__ == "__main__":
@@ -304,10 +316,10 @@ if __name__ == "__main__":
         "--check-logits", action="store_true", help="also compare CUDA logits for a long prompt"
     )
     args = parser.parse_args()
-    cmd = command(args.binary, args.model, args.block)
-    if args.flash_attention:
-        cmd.append("--flash-attention")
+    flags = ["--flash-attention"] if args.flash_attention else []
+    block = asyncio.run(checkpoint_size(command(args.binary, args.model, args.block) + flags))
+    cmd = command(args.binary, args.model, block) + flags
     for k in args.mtp_k:
-        asyncio.run(verify(cmd, args.block, k))
+        asyncio.run(verify(cmd, block, k))
         if args.check_logits:
-            check_logits(args.binary, args.model, args.block, k, args.flash_attention)
+            check_logits(args.binary, args.model, block, k, args.flash_attention)

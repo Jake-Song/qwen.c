@@ -1,9 +1,35 @@
 #pragma once
 #include "checkpoint.hpp"
 #include <array>
+#include <algorithm>
+#include <limits>
 #include <memory>
+#include <numeric>
+#include <stdexcept>
 
 constexpr int page_size = 16;
+namespace delta_chunk {
+constexpr int width = 64;
+}
+
+inline size_t gdn_checkpoint_bytes(const Config& c) {
+    return size_t(c.value_heads) * c.dk * c.dv * sizeof(float) +
+           size_t(c.channels()) * (c.conv - 1) * sizeof(uint16_t);
+}
+
+inline int prefix_checkpoint_tokens(const Config& c, int page_group) {
+    const int physical = page_size * page_group;
+    if (std::find(c.full.begin(), c.full.end(), false) == c.full.end())
+        return physical;
+    const int alignment = std::lcm(physical, delta_chunk::width);
+    const size_t kv_bytes = 2 * size_t(c.kvwidth()) * sizeof(uint16_t);
+    const size_t unit = alignment * kv_bytes;
+    const size_t bytes = gdn_checkpoint_bytes(c);
+    const size_t units = bytes / unit + (bytes % unit != 0);
+    if (units > size_t(std::numeric_limits<int>::max() / alignment))
+        throw std::runtime_error("GDN checkpoint exceeds the supported token range");
+    return alignment * int(units);
+}
 struct Row {
     int token, slot, pos;
 };
@@ -59,14 +85,15 @@ class Engine {
 public:
     // Request slots and KV pages. A request's pages come in aligned runs of `page_group` pages,
     // which FlashAttention reads as one block of its paged cache (1 with the native kernels).
-    int slots, pages, page_group, prefix_entries;
+    int slots, pages, page_group, prefix_entries, prefix_block_tokens;
     // With FlashAttention, steps without prompt rows and single-row drafts replay CUDA graphs;
     // `cuda_graphs` is how many are kept (0 issues every launch directly).
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
            bool flash_attention = false, bool recurrent_delta = false, int mtp_depth = 0,
            int cuda_graphs = 0, int mixed_graph_buckets = 0, int prefix_entries = 0);
     ~Engine();
-    void map_pages(int slot, const std::vector<int>& pages);
+    // first == 0 starts a slot mapping. Later calls append pages from first onward.
+    void map_pages(int slot, const std::vector<int>& pages, size_t first = 0);
     // Active slots come first, followed by the prefix cache's recurrent-state checkpoints.
     void copy_prefix_state(int from, int to);
     std::vector<int> step(const Batch&, std::vector<float>* logits,

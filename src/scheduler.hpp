@@ -2,6 +2,7 @@
 #include "engine.hpp"
 #include "json.hpp"
 #include <list>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -39,13 +40,24 @@ struct Request {
 };
 Request parse_request(const json&, const Options&, const Config&);
 
+struct PrefixKey {
+    std::shared_ptr<const PrefixKey> parent;
+    std::vector<int> tokens;
+    bool matches(const std::vector<int>& prompt, int end) const;
+};
+
 struct Sequence {
     Request request;
-    int index, slot, position = 0;
+    int index = 0, slot = -1, position = 0;
     std::vector<int> pages, generated;
     double last = 0;
     std::vector<int> drafts;
     int accepted_journal = -1, accepted_drafts = 0;
+    int replay_until = 0;
+    std::vector<uint64_t> prefix_hashes;
+    std::shared_ptr<const PrefixKey> prefix_key;
+    int prefill_end() const;
+    int input_at(int position) const;
     const char* finish_reason(const Config&, bool ignore_eos) const;
 };
 
@@ -65,31 +77,41 @@ class Scheduler {
     // state ends immediately before the first row a cache hit will execute.
     struct Prefix {
         int state, length, lookahead;
-        std::vector<int> key, pages;
+        uint64_t hash;
+        std::shared_ptr<const PrefixKey> key;
+        std::vector<int> pages;
     };
     using PrefixIterator = std::list<Prefix>::iterator;
     std::list<Prefix> prefixes; // least recently used first
+    std::unordered_multimap<uint64_t, PrefixIterator> prefix_index;
     std::vector<int> block_refs, free_states;
     long long cached_tokens = 0, cache_hits = 0, cache_evictions = 0;
-    std::list<Sequence> active;
+    std::list<Sequence> active, suspended;
     int required_blocks(const Request&) const;
+    int map_rows(Sequence&, int position, int count);
     bool defer_prefill(int decode_rows);
-    PrefixIterator find_prefix(const Request&);
+    PrefixIterator lookup_prefix(const Sequence&, int length, int lookahead);
+    int start_slot(Sequence&);
+    void free_slot(Sequence&);
+    void resume_waiting();
+    void preempt_youngest();
+    ScheduledBatch build_batch();
     void release_blocks(const std::vector<int>&);
     void evict(PrefixIterator);
-    void save_prefix(const Sequence&, int lookahead);
+    void save_prefix(Sequence&, int lookahead);
     void finish_mtp(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
                     const Config&, bool ignore_eos);
 
 public:
     std::vector<long long> proposed, accepted, eligible;
     long long verification_rounds = 0;
+    long long preemptions = 0, recomputed_tokens = 0;
     Scheduler(Engine&, int max_rows, int mtp_depth, int prefill_batch_min);
     void finish_step(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
                      const Config&, bool ignore_eos);
     json prefix_stats() const;
     static int required_pages(const Request&);
-    bool can_admit(const Request&);
+    bool can_admit(const Request&) const;
     int admit(Request, int index = 0);
     void release(SequenceIterator);
     bool contains(const json& id) const;
@@ -98,6 +120,8 @@ public:
     int free_slots() const { return slots.size(); }
     int free_pages() const { return blocks.size() * engine.page_group; }
     int running() const { return active.size(); }
+    int suspended_count() const { return suspended.size(); }
+    bool has_work() const { return !active.empty() || !suspended.empty(); }
 };
 
 void serve(Engine&, const Config&, const Options&);
