@@ -144,7 +144,7 @@ public:
                     throw std::runtime_error("duplicate id");
 
                 auto r = parse_request(command, options, config);
-                if (r.limit && Scheduler::required_pages(r) > engine.pages)
+                if (r.limit && !scheduler.fits(r))
                     throw std::runtime_error("request exceeds the entire KV pool");
 
                 if (r.limit &&

@@ -107,7 +107,7 @@ static Options options(int argc, char** argv) {
                 << "qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
                    "       [--serve [--max-waiting N]] [--prefill-batch-min N] [--prefix-cache N]\n"
-                   "       --prefix-cache keeps up to N reusable prompt checkpoints (default 0, disabled).\n"
+                   "       --prefix-cache enables shared prefix pages with up to N states per GDN group (default 0).\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
                    "       [--longest-output-first] (offline batches only)\n"
                    "       [--flash-attention] [--cuda-graphs N] [--recurrent-delta] [--mtp-k 0..8] [--profile-moe] [--profile-phases]\n"
@@ -242,7 +242,7 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
             if (!r.limit) {
                 result(r, {}, "length");
             } else {
-                if (Scheduler::required_pages(r) > engine.pages)
+                if (!scheduler.fits(r))
                     throw std::runtime_error("request exceeds the entire KV pool");
                 if (!scheduler.can_admit(r))
                     break;

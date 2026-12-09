@@ -30,6 +30,21 @@ inline int prefix_checkpoint_tokens(const Config& c, int page_group) {
         throw std::runtime_error("GDN checkpoint exceeds the supported token range");
     return alignment * int(units);
 }
+
+// Each layer's slice of a pool block holds its FP32 state followed by its BF16 history.
+template <class Copy>
+void transfer_gdn_layer(int block_id, size_t block_bytes, void* plane, void* state,
+                        size_t state_bytes, void* history, size_t history_bytes, bool save,
+                        Copy copy) {
+    if (state_bytes + history_bytes > block_bytes)
+        throw std::logic_error("GDN state exceeds its cache block");
+    auto* cached = static_cast<char*>(plane) + size_t(block_id) * block_bytes;
+    copy(save ? cached : state, save ? state : cached, state_bytes);
+    if (history_bytes) {
+        cached += state_bytes;
+        copy(save ? cached : history, save ? history : cached, history_bytes);
+    }
+}
 struct Row {
     int token, slot, pos;
 };
@@ -82,20 +97,45 @@ class Engine {
     struct Impl;
     std::unique_ptr<Impl> impl;
 
+    // Expand new pool IDs into the kernel page table. A final block may extend past max_context.
+    size_t expand_block_pages(std::vector<int>& mapped, const std::vector<int>& blocks,
+                              size_t first, int stride) const {
+        const size_t width = pages_per_block();
+        const size_t start = std::min(first * width, size_t(stride));
+        if (first > blocks.size() || blocks.size() > (size_t(stride) + width - 1) / width ||
+            (first && mapped.size() != start))
+            throw std::logic_error("invalid KV block table extension");
+        mapped.resize(std::min(blocks.size() * width, size_t(stride)));
+        for (size_t i = first; i < blocks.size(); ++i) {
+            if (blocks[i] < 0 || blocks[i] >= block_count())
+                throw std::logic_error("invalid KV pool block ID");
+            std::iota(mapped.begin() + i * width,
+                      mapped.begin() + std::min((i + 1) * width, mapped.size()),
+                      blocks[i] * pages_per_block());
+        }
+        return start;
+    }
+
 public:
-    // Request slots and KV pages. A request's pages come in aligned runs of `page_group` pages,
-    // which FlashAttention reads as one block of its paged cache (1 with the native kernels).
+    // The pool allocates prefix_block_tokens at a time. The attention kernel reads
+    // page_group contiguous 16-token pages per table entry (one with the native kernels).
     int slots, pages, page_group, prefix_entries, prefix_block_tokens;
+    int pages_per_block() const { return prefix_block_tokens / page_size; }
+    int block_count() const { return pages / pages_per_block(); }
+    int blocks_for_tokens(int n) const {
+        return n / prefix_block_tokens + (n % prefix_block_tokens != 0);
+    }
+    bool has_attention;
+    int gdn_groups;
     // With FlashAttention, steps without prompt rows and single-row drafts replay CUDA graphs;
     // `cuda_graphs` is how many are kept (0 issues every launch directly).
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
            bool flash_attention = false, bool recurrent_delta = false, int mtp_depth = 0,
            int cuda_graphs = 0, int mixed_graph_buckets = 0, int prefix_entries = 0);
     ~Engine();
-    // first == 0 starts a slot mapping. Later calls append pages from first onward.
-    void map_pages(int slot, const std::vector<int>& pages, size_t first = 0);
-    // Active slots come first, followed by the prefix cache's recurrent-state checkpoints.
-    void copy_prefix_state(int from, int to);
+    // first == 0 starts a slot mapping. Later calls append whole group block IDs.
+    void map_blocks(int slot, const std::vector<int>& blocks, size_t first = 0);
+    void transfer_gdn_state(int slot, int group, int block_id, bool save);
     std::vector<int> step(const Batch&, std::vector<float>* logits,
                           std::vector<MoeLayerProfile>* profile = nullptr,
                           StepPhases* phases = nullptr);

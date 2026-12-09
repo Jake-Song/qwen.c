@@ -17,14 +17,15 @@ Checkpoint::Checkpoint(const std::filesystem::path&, bool) : c{} {
     c.value_heads = 32;
     c.dk = c.dv = 128;
     c.conv = 4;
-    c.full = {false, true};
+    c.full = {false, false, false, true};
 }
 
 struct Engine::Impl {
-    int max_rows;
+    int max_rows, context;
     std::vector<int> positions, journals, tentative;
     std::vector<std::vector<int>> mapped_pages;
     std::vector<uint64_t> state, kv;
+    std::vector<uint64_t> row_states; // Outputs of the GDN-only test model.
     std::vector<int> target_tokens, shifted_tokens;
     size_t offset(int slot, int pos) const {
         return mapped_pages.at(slot).at(pos / page_size) * page_size + pos % page_size;
@@ -32,15 +33,22 @@ struct Engine::Impl {
 };
 
 Engine::Engine(const Checkpoint& model, int max_seqs, int max_rows, int context, double fraction,
-               bool flash, bool, int, int, int, int entries)
+               bool flash, bool, int mtp_depth, int, int, int entries)
     : impl(std::make_unique<Impl>()), slots(max_seqs), page_group(flash ? 4 : 1),
       prefix_entries(entries), prefix_block_tokens(prefix_checkpoint_tokens(model.c, page_group)) {
-    const int block = page_size * page_group;
-    const int blocks = slots * ((context + block - 1) / block);
-    pages = std::max(1, int(blocks * fraction)) * page_group;
+    const int full = std::count(model.c.full.begin(), model.c.full.end(), true);
+    const int linear = int(model.c.full.size()) - full;
+    has_attention = full || mtp_depth;
+    gdn_groups = (linear + std::max(1, full) - 1) / std::max(1, full);
+    const int per_request = blocks_for_tokens(context);
+    const int live = has_attention ? std::max(per_request, int(slots * per_request * fraction)) : 0;
+    pages = (live + entries * gdn_groups) * pages_per_block();
     impl->max_rows = max_rows;
-    impl->positions.resize(slots + entries);
-    impl->state.resize(slots + entries);
+    impl->context = context;
+    if (!has_attention)
+        impl->row_states.resize(size_t(slots) * context);
+    impl->positions.resize(slots);
+    impl->state.resize(slots);
     impl->kv.resize(pages * page_size);
     impl->target_tokens.resize(impl->kv.size(), -1);
     impl->shifted_tokens.resize(impl->kv.size(), -1);
@@ -51,30 +59,32 @@ Engine::Engine(const Checkpoint& model, int max_seqs, int max_rows, int context,
 
 Engine::~Engine() = default;
 
-void Engine::map_pages(int slot, const std::vector<int>& allocated, size_t first) {
+void Engine::map_blocks(int slot, const std::vector<int>& blocks, size_t first) {
     auto& mapped = impl->mapped_pages.at(slot);
     if (first == 0) {
         impl->positions.at(slot) = 0;
         impl->state.at(slot) = 0;
         impl->journals.at(slot) = -1;
         impl->tentative.at(slot) = 0;
-        mapped.clear();
     }
-    if (mapped.size() != first || first > allocated.size() || allocated.size() % page_group ||
-        first % page_group || !std::equal(mapped.begin(), mapped.end(), allocated.begin()))
-        throw std::runtime_error("invalid KV mapping extension");
-    for (size_t i = first; i < allocated.size(); ++i) {
-        int page = allocated[i];
-        if (page < 0 || page >= pages || page % page_group != int(i % page_group) ||
-            (i % page_group && page != allocated[i - 1] + 1))
-            throw std::runtime_error("invalid physical KV block");
-        mapped.push_back(page);
-    }
+    const int tile = page_size * page_group;
+    const int stride = ((impl->context + tile - 1) / tile) * page_group;
+    expand_block_pages(mapped, blocks, first, stride);
 }
 
-void Engine::copy_prefix_state(int from, int to) {
-    impl->positions.at(to) = impl->positions.at(from);
-    impl->state.at(to) = impl->state.at(from);
+void Engine::transfer_gdn_state(int slot, int group, int block_id, bool save) {
+    auto* data = &impl->kv.at(size_t(block_id) * prefix_block_tokens);
+    if (save) {
+        data[0] = impl->state.at(slot);
+        data[1] = impl->positions.at(slot);
+        data[2] = group;
+    } else {
+        if (int(data[2]) != group || (group && (impl->state.at(slot) != data[0] ||
+                                                impl->positions.at(slot) != int(data[1]))))
+            throw std::runtime_error("GDN cache groups disagree at the restored boundary");
+        impl->state.at(slot) = data[0];
+        impl->positions.at(slot) = int(data[1]);
+    }
 }
 
 size_t Engine::used_memory() const {
@@ -94,6 +104,8 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>* logits,
         throw std::runtime_error("scheduler exceeded the step budget");
 
     auto kv = [&](int slot, int position) -> uint64_t& {
+        if (!has_attention)
+            return impl->row_states.at(size_t(slot) * impl->context + position);
         return impl->kv.at(impl->offset(slot, position));
     };
     for (const auto& s : batch.segments) {
@@ -107,14 +119,19 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>* logits,
     }
     for (const auto& row : batch.rows) {
         auto& position = impl->positions.at(row.slot);
+        auto& state = impl->state.at(row.slot);
+        if ((!has_attention && !row.pos) || !gdn_groups) {
+            position = row.pos;
+            state = row.pos ? kv(row.slot, row.pos - 1) : 0;
+        }
         if (row.pos != position++)
             throw std::runtime_error("invalid token position or KV reservation");
-        auto& state = impl->state.at(row.slot);
-        if (row.pos && kv(row.slot, row.pos - 1) != state)
+        if (has_attention && row.pos && kv(row.slot, row.pos - 1) != state)
             throw std::runtime_error("recurrent state and shared KV do not match");
         state = state * 131 + row.token + 1;
         kv(row.slot, row.pos) = state;
-        impl->target_tokens.at(impl->offset(row.slot, row.pos)) = row.token;
+        if (has_attention)
+            impl->target_tokens.at(impl->offset(row.slot, row.pos)) = row.token;
     }
 
     for (const auto& s : batch.segments) {

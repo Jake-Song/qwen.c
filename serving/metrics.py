@@ -99,9 +99,29 @@ class WorkerCollector:
                     f"qwen_worker_prefix_cache_{key}", f"Prefix cache {key} since worker start.",
                     None, {"": prefix[key]},
                 )
-            entries = GaugeMetricFamily("qwen_worker_prefix_cache_entries", "Resident prompt checkpoints.")
+            entries = GaugeMetricFamily(
+                "qwen_worker_prefix_cache_entries", "Reusable prompt boundaries."
+            )
             entries.add_metric([], prefix["entries"])
             yield entries
+            if "gdn_blocks" in prefix:
+                labels = ["attention", *(f"gdn_{i}" for i in range(len(prefix["gdn_blocks"])))]
+                blocks = GaugeMetricFamily(
+                    "qwen_worker_prefix_cache_blocks",
+                    "Resident prefix blocks by group.",
+                    labels=["group"],
+                )
+                for label, value in zip(
+                    labels, [prefix["attention_blocks"], *prefix["gdn_blocks"]]
+                ):
+                    blocks.add_metric([label], value)
+                yield blocks
+                yield counter(
+                    "qwen_worker_prefix_cache_group_evictions",
+                    "Prefix blocks evicted by group.",
+                    "group",
+                    dict(zip(labels, [prefix["attention_evictions"], *prefix["gdn_evictions"]])),
+                )
         mtp = stats["mtp"]
         yield counter(
             "qwen_worker_mtp_verifications",
@@ -218,6 +238,10 @@ class Metrics:
                 ("waiting", "qwen_requests_waiting", "Requests waiting in the native scheduler."),
                 ("running", "qwen_requests_running", "Requests occupying GPU slots."),
                 ("free_slots", "qwen_free_slots", "Available recurrent state slots."),
-                ("free_pages", "qwen_free_pages", "Available KV pages."),
+                (
+                    "free_pages",
+                    "qwen_free_pages",
+                    "Unhashed free pages in the shared attention and GDN pool.",
+                ),
             ]
         }

@@ -46,6 +46,8 @@ def build_worker(directory):
         "8",
         "--max-context",
         "256",
+        "--memory-fraction",
+        "1",
         "--max-waiting",
         "1",
     ]
@@ -268,13 +270,14 @@ def sse_data(body):
 
 
 def check_preemption_parity(binary, directory):
-    # With four physical blocks for two requests, both reach a boundary after emitting tokens.
+    # With four group blocks for two requests, both cross a boundary after emitting tokens.
     # Replaying must preserve teacher inputs, RNG offsets and every already-written logit row.
+    block = 1088
     for depth in (0, 3):
         jobs = [
             {
                 "id": i,
-                "input_ids": [1, 3, 2, 6] * 4,
+                "input_ids": [1, 3, 2, 6] * ((2 * block - 8) // 4),
                 "max_new_tokens": 23,
                 "temperature": 0.7,
                 "seed": 73 + i,
@@ -292,11 +295,11 @@ def check_preemption_parity(binary, directory):
                 "--model",
                 "fixture",
                 "--max-context",
-                "64",
+                str(4 * block),
                 "--max-seqs",
                 "2",
                 "--max-batch-tokens",
-                "8",
+                str(4 * block),
                 "--mtp-k",
                 str(depth),
                 "--ignore-eos",
@@ -326,12 +329,13 @@ def check_preemption_parity(binary, directory):
 async def check_stream_preemption(command):
     from prefix_cache import worker
 
-    for shared in (0, 1088):
+    block = 1088
+    for shared in (0, block):
         flags = [
             "--max-context",
-            str(shared + 64),
+            str(shared + 64 if shared else 4 * block),
             "--max-batch-tokens",
-            "256",
+            str(4 * block),
             "--memory-fraction",
             "0.5",
             "--mtp-k",
@@ -340,16 +344,24 @@ async def check_stream_preemption(command):
         async with worker(command + flags, int(bool(shared))) as client:
             if shared:
                 await client.generate([("seed", [6] * (shared + 1), 1)])
-            jobs = [(key, [6] * (shared + 16), 23) for key in ("first", "second")]
+            length = shared + 16 if shared else 2 * block - 8
+            jobs = [(key, [6] * length, 23) for key in ("first", "second")]
             rows = await client.generate(jobs)
             assert all(
                 row["tokens"] == [6] * 23 and row["cached"] == shared for row in rows.values()
             )
             stats = await client.stats()
-            assert stats["preemptions"] == 1 and stats["recomputed_tokens"] > shared
+            if shared:
+                # The live KV allocation can reuse a single cached GDN group.
+                assert stats["preemptions"] == stats["recomputed_tokens"] == 0
+                assert stats["prefix_cache"]["gdn_evictions"] == [1, 0, 0]
+                assert stats["prefix_cache"]["attention_evictions"] == 0
+            else:
+                assert stats["preemptions"] == 1 and stats["recomputed_tokens"] > 0
             assert stats["output_tokens"] == 46 + bool(shared)
             assert stats["suspended"] == stats["waiting"] == stats["running"] == 0
-            assert stats["free_slots"] == 2 and stats["free_pages"] == shared // 16 + 4
+            free_blocks = 2 if shared else 4
+            assert stats["free_slots"] == 2 and stats["free_pages"] == free_blocks * (block // 16)
             assert stats["prefix_cache"]["cached_tokens"] == 2 * shared
 
 
@@ -407,6 +419,8 @@ async def check_http_cache(command):
             assert usage["prompt_tokens_details"]["cached_tokens"] == (1088 if index else 0)
         status, metrics = await request(app, "/metrics")
         assert status == 200 and b"qwen_worker_prefix_cache_cached_tokens_total 2176.0" in metrics
+        for group in (b"attention", b"gdn_0", b"gdn_1", b"gdn_2"):
+            assert b'qwen_worker_prefix_cache_blocks{group="' + group + b'"} 1.0' in metrics
 
 
 async def check_http(command):

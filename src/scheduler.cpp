@@ -1,5 +1,6 @@
 #include "scheduler.hpp"
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <numeric>
 
@@ -72,13 +73,15 @@ int Sequence::input_at(int pos) const {
     return (request.teacher.empty() ? generated : request.teacher)[pos - prompt];
 }
 
-bool PrefixKey::matches(const std::vector<int>& prompt, int end) const {
-    for (auto node = this; node; node = node->parent.get()) {
-        end -= int(node->tokens.size());
-        if (end < 0 || !std::equal(node->tokens.begin(), node->tokens.end(), prompt.begin() + end))
+bool PrefixKey::operator==(const PrefixKey& other) const {
+    auto a = this, b = &other;
+    while (a != b) {
+        if (!a || !b || a->hash != b->hash || a->tokens != b->tokens)
             return false;
+        a = a->parent.get();
+        b = b->parent.get();
     }
-    return end == 0;
+    return true;
 }
 
 const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
@@ -93,82 +96,104 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
 
 Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min)
     : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth),
-      prefill_batch_min(prefill_batch_min), slots(engine.slots),
-      blocks(engine.pages / engine.page_group), block_refs(blocks.size()),
-      free_states(engine.prefix_entries), proposed(std::max(3, mtp_depth)),
-      accepted(proposed.size()), eligible(proposed.size()) {
+      prefill_batch_min(prefill_batch_min), slots(engine.slots), groups(1 + engine.gdn_groups),
+      pool_size(engine.block_count()), pool(pool_size + 1),
+      proposed(std::max(3, mtp_depth)), accepted(proposed.size()), eligible(proposed.size()) {
     std::iota(slots.rbegin(), slots.rend(), 0);
-    std::iota(blocks.rbegin(), blocks.rend(), 0);
-    std::iota(free_states.rbegin(), free_states.rend(), engine.slots);
-}
-
-int Scheduler::required_pages(const Request& r) {
-    int length = int(r.prompt.size()) + r.limit - 1;
-    return (length + page_size - 1) / page_size;
+    pool[pool_size].prev = pool[pool_size].next = pool_size;
+    for (int id = pool_size - 1; id >= 0; --id)
+        enqueue_free(id);
 }
 
 int Scheduler::required_blocks(const Request& r) const {
-    return (required_pages(r) + engine.page_group - 1) / engine.page_group;
+    return engine.blocks_for_tokens(int(r.prompt.size()) + r.limit - 1);
 }
 
-Scheduler::PrefixIterator Scheduler::lookup_prefix(const Sequence& s, int length, int lookahead) {
-    const auto hash = s.prefix_hashes[length / engine.prefix_block_tokens - 1];
-    const auto range = prefix_index.equal_range(hash);
+std::optional<Scheduler::CacheGroup::Iterator> Scheduler::CacheGroup::find(const PrefixKey& key,
+                                                                           int lookahead) const {
+    const auto range = index.equal_range(key.hash);
     for (auto entry = range.first; entry != range.second; ++entry) {
         auto it = entry->second;
-        if (it->length == length && (!mtp_depth || it->lookahead == lookahead) &&
-            it->key->matches(s.request.prompt, length))
+        if ((lookahead < 0 || it->lookahead == lookahead) && *it->key == key)
             return it;
     }
-    return prefixes.end();
+    return std::nullopt;
 }
 
-void Scheduler::release_blocks(const std::vector<int>& pages) {
-    for (size_t i = 0; i < pages.size(); i += engine.page_group) {
-        const int block = pages[i] / engine.page_group;
-        if (--block_refs[block] == 0)
-            blocks.push_back(block);
-    }
-}
-
-void Scheduler::evict(PrefixIterator it) {
-    const auto range = prefix_index.equal_range(it->hash);
+void Scheduler::CacheGroup::evict(Iterator it) {
+    const auto range = index.equal_range(it->key->hash);
     auto entry =
         std::find_if(range.first, range.second, [&](const auto& e) { return e.second == it; });
-    prefix_index.erase(entry);
-    release_blocks(it->pages);
-    free_states.push_back(it->state);
-    prefixes.erase(it);
-    ++cache_evictions;
+    assert(entry != range.second);
+    index.erase(entry);
+    lru.erase(it);
+    ++evictions;
+}
+
+void Scheduler::enqueue_free(int id) {
+    auto& block = pool[id];
+    assert(!block.refs && block.prev == -1 && block.next == -1);
+    block.next = block.cached ? pool_size : pool[pool_size].next;
+    block.prev = pool[block.next].prev;
+    pool[block.prev].next = id;
+    pool[block.next].prev = id;
+    ++free_count;
+    free_unhashed += !block.cached;
+}
+
+void Scheduler::retain_block(int id) {
+    auto& block = pool[id];
+    if (block.refs++ > 0)
+        return;
+    assert(block.prev >= 0 && block.next >= 0);
+    pool[block.prev].next = block.next;
+    pool[block.next].prev = block.prev;
+    block.prev = block.next = -1;
+    --free_count;
+    free_unhashed -= !block.cached;
+}
+
+void Scheduler::release_block(int id) {
+    assert(pool[id].refs > 0);
+    if (--pool[id].refs == 0)
+        enqueue_free(id);
+}
+
+void Scheduler::evict_block(int id) {
+    auto it = *pool[id].cached;
+    pool[id].cached.reset();
+    groups[it->group].evict(it);
+}
+
+int Scheduler::allocate_block() {
+    assert(free_count > 0);
+    const int id = pool[pool_size].next;
+    retain_block(id);
+    if (pool[id].cached)
+        evict_block(id);
+    return id;
 }
 
 int Scheduler::map_rows(Sequence& s, int position, int count) {
-    const int group = engine.page_group, block_tokens = page_size * group;
-    const int held = int(s.pages.size()) / group;
-    const int needed = (position + count + block_tokens - 1) / block_tokens - held;
-    if (needed <= 0)
+    if (!engine.has_attention)
         return count;
-
-    while (int(blocks.size()) < needed && !prefixes.empty())
-        evict(prefixes.begin());
-    const int extra = std::min(needed, int(blocks.size()));
-    if (extra) {
-        const size_t first = s.pages.size();
-        for (int b = 0; b < extra; ++b) {
-            const int block = blocks.back();
-            blocks.pop_back();
-            ++block_refs[block];
-            for (int i = 0; i < group; ++i)
-                s.pages.push_back(block * group + i);
-        }
-        engine.map_pages(s.slot, s.pages, first);
-    }
-    return std::min(count, (held + extra) * block_tokens - position);
+    const int needed = engine.blocks_for_tokens(position + count);
+    const size_t first = s.blocks.size();
+    while (int(s.blocks.size()) < needed && free_count)
+        s.blocks.push_back(allocate_block());
+    if (s.blocks.size() > first)
+        engine.map_blocks(s.slot, s.blocks, first);
+    return int(s.blocks.size()) >= needed
+               ? count
+               : int(s.blocks.size()) * engine.prefix_block_tokens - position;
 }
 
 bool Scheduler::can_admit(const Request& r) const {
-    return suspended.empty() && !slots.empty() && required_blocks(r) <= int(block_refs.size()) &&
-           (!blocks.empty() || !prefixes.empty() || active.empty());
+    if (!suspended.empty() || slots.empty())
+        return false;
+    if (!engine.has_attention)
+        return true;
+    return fits(r) && (free_count > 0 || active.empty() || !groups[0].lru.empty());
 }
 
 int Scheduler::start_slot(Sequence& s) {
@@ -178,19 +203,46 @@ int Scheduler::start_slot(Sequence& s) {
     // A new request must execute its last prompt row. A resumed decode already has that output.
     const int prompt = s.request.prompt.size();
     const int last = prompt - int(s.generated.empty());
-    for (int i = std::min(int(s.prefix_hashes.size()), last / block); i > 0; --i) {
-        const int length = i * block;
-        auto match = lookup_prefix(s, length, s.input_at(length));
-        if (match == prefixes.end())
+    int limit = std::min(int(s.prefix_keys.size()), last / block);
+    std::vector<CacheGroup::Iterator> attention, states;
+    if (engine.has_attention) {
+        for (int i = 0; i < limit; ++i) {
+            const int guard = mtp_depth ? s.input_at((i + 1) * block) : -1;
+            auto hit = groups[0].find(*s.prefix_keys[i], guard);
+            if (!hit)
+                break;
+            attention.push_back(*hit);
+        }
+        limit = int(attention.size());
+    }
+    for (int i = limit; i > 0; --i) {
+        states.clear();
+        for (int g = 1; g <= engine.gdn_groups; ++g) {
+            auto hit = groups[g].find(*s.prefix_keys[i - 1]);
+            if (!hit)
+                break;
+            states.push_back(*hit);
+        }
+        if (int(states.size()) != engine.gdn_groups)
             continue;
-        s.position = length;
-        s.pages = match->pages;
-        s.prefix_key = match->key;
-        for (size_t j = 0; j < s.pages.size(); j += engine.page_group)
-            ++block_refs[s.pages[j] / engine.page_group];
-        engine.map_pages(s.slot, s.pages);
-        engine.copy_prefix_state(match->state, s.slot);
-        prefixes.splice(prefixes.end(), prefixes, match);
+        s.position = i * block;
+        if (engine.has_attention) {
+            s.blocks.reserve(i);
+            for (int j = 0; j < i; ++j) {
+                auto hit = attention[j];
+                retain_block(hit->block_id);
+                s.blocks.push_back(hit->block_id);
+                groups[0].touch(hit);
+            }
+            engine.map_blocks(s.slot, s.blocks);
+        }
+        for (int g = 0; g < engine.gdn_groups; ++g) {
+            const int id = states[g]->block_id;
+            retain_block(id);
+            engine.transfer_gdn_state(s.slot, g, id, false);
+            release_block(id);
+            groups[g + 1].touch(states[g]);
+        }
         break;
     }
     return s.position;
@@ -205,11 +257,20 @@ int Scheduler::admit(Request r, int index) {
         const size_t block = engine.prefix_block_tokens;
         uint64_t hash = 14695981039346656037ULL;
         for (size_t end = block; end <= prompt.size(); end += block) {
-            // Fold each complete block's token IDs into its parent's hash. A hit also checks
-            // the original tokens and, when MTP is enabled, the draft KV lookahead.
             for (size_t j = end - block; j < end; ++j)
                 hash = (hash ^ uint32_t(prompt[j])) * 1099511628211ULL;
-            s.prefix_hashes.push_back(hash);
+            PrefixKey key{s.prefix_keys.empty() ? nullptr : s.prefix_keys.back(),
+                          hash,
+                          {prompt.begin() + end - block, prompt.begin() + end}};
+            std::shared_ptr<const PrefixKey> existing;
+            for (auto& group : groups) {
+                if (auto hit = group.find(key)) {
+                    existing = (*hit)->key;
+                    break;
+                }
+            }
+            s.prefix_keys.push_back(existing ? existing
+                                             : std::make_shared<PrefixKey>(std::move(key)));
         }
     }
     const int position = start_slot(s);
@@ -219,8 +280,15 @@ int Scheduler::admit(Request r, int index) {
 }
 
 void Scheduler::free_slot(Sequence& s) {
-    release_blocks(s.pages);
-    s.pages.clear();
+    // A request returns its deepest blocks first in each tier. Individual prepends
+    // already reverse the unhashed IDs; append cached IDs in reverse explicitly.
+    for (int id : s.blocks)
+        if (!pool[id].cached)
+            release_block(id);
+    for (auto it = s.blocks.rbegin(); it != s.blocks.rend(); ++it)
+        if (pool[*it].cached)
+            release_block(*it);
+    s.blocks.clear();
     slots.push_back(s.slot);
     s.slot = -1;
 }
@@ -238,7 +306,6 @@ void Scheduler::preempt_youngest() {
     it->accepted_journal = -1;
     it->accepted_drafts = 0;
     it->drafts.clear();
-    it->prefix_key.reset();
     // Victims come off the back, so putting each at the front preserves their admission order.
     suspended.splice(suspended.begin(), active, it);
     ++preemptions;
@@ -249,7 +316,7 @@ void Scheduler::resume_waiting() {
         return;
     // Do not spend the pages just reclaimed on the same replay. Admit suspended work first
     // once its full context fits alongside the remaining residents, or immediately when alone.
-    long long budget = block_refs.size();
+    long long budget = pool_size;
     for (const auto& s : active)
         budget -= required_blocks(s.request);
     while (!suspended.empty() && !slots.empty()) {
@@ -264,37 +331,98 @@ void Scheduler::resume_waiting() {
 }
 
 void Scheduler::save_prefix(Sequence& s, int lookahead) {
-    const int block = engine.prefix_block_tokens;
-    auto existing = lookup_prefix(s, s.position, lookahead);
-    if (existing != prefixes.end()) {
-        s.prefix_key = existing->key;
-        prefixes.splice(prefixes.end(), prefixes, existing);
-        return;
+    const int first = engine.has_attention ? 0 : 1;
+    const int boundary = s.position / engine.prefix_block_tokens - 1;
+    const auto& key = s.prefix_keys[boundary];
+    // Hold the matching siblings while filling gaps, including groups later in the loop.
+    // Only the attention interval depends on the shifted MTP token.
+    const int guard = mtp_depth ? lookahead : -1;
+    std::vector<std::optional<CacheGroup::Iterator>> saved(groups.size());
+    for (int g = first; g < int(groups.size()); ++g) {
+        saved[g] = groups[g].find(*key, g == 0 ? guard : -1);
+        if (saved[g]) {
+            retain_block((*saved[g])->block_id);
+            groups[g].touch(*saved[g]);
+        }
     }
-    if (free_states.empty())
-        evict(prefixes.begin());
-    const int state = free_states.back();
-    free_states.pop_back();
-    const int pages = s.position / page_size;
-    const auto end = s.request.prompt.begin() + s.position;
-    s.prefix_key = std::make_shared<PrefixKey>(PrefixKey{s.prefix_key, {end - block, end}});
-    const auto hash = s.prefix_hashes[s.position / block - 1];
-    engine.copy_prefix_state(s.slot, state);
-    prefixes.push_back({state,
-                        s.position,
-                        lookahead,
-                        hash,
-                        s.prefix_key,
-                        {s.pages.begin(), s.pages.begin() + pages}});
-    prefix_index.emplace(hash, std::prev(prefixes.end()));
-    for (int i = 0; i < pages; i += engine.page_group)
-        ++block_refs[s.pages[i] / engine.page_group];
+    for (int g = first; g < int(groups.size()); ++g) {
+        if (saved[g])
+            continue;
+        auto& group = groups[g];
+        int id;
+        if (g == 0) {
+            id = s.blocks[boundary];
+            retain_block(id);
+        } else {
+            if (int(group.lru.size()) == engine.prefix_entries) {
+                // Return the expired entry to the unhashed front before allocating.
+                const int oldest = group.lru.front().block_id;
+                retain_block(oldest);
+                evict_block(oldest);
+                release_block(oldest);
+            }
+            if (!free_count)
+                continue;
+            id = allocate_block();
+            engine.transfer_gdn_state(s.slot, g - 1, id, true);
+        }
+        group.lru.push_back({key, g, g == 0 ? guard : -1, id});
+        auto it = std::prev(group.lru.end());
+        group.index.emplace(key->hash, it);
+        assert(pool[id].refs > 0 && !pool[id].cached);
+        pool[id].cached = it;
+        saved[g] = it;
+    }
+    for (const auto& hit : saved)
+        if (hit)
+            release_block((*hit)->block_id);
 }
 
 json Scheduler::prefix_stats() const {
-    return {{"capacity", engine.prefix_entries}, {"block_tokens", engine.prefix_block_tokens},
-            {"entries", prefixes.size()},        {"hits", cache_hits},
-            {"cached_tokens", cached_tokens},    {"evictions", cache_evictions}};
+    std::vector<size_t> gdn_blocks;
+    std::vector<long long> gdn_evictions;
+    long long evictions = groups[0].evictions;
+    for (size_t g = 1; g < groups.size(); ++g) {
+        gdn_blocks.push_back(groups[g].lru.size());
+        gdn_evictions.push_back(groups[g].evictions);
+        evictions += groups[g].evictions;
+    }
+    // Keep the worker's "entries" gauge in units of reusable prefix boundaries.
+    // A resident tail alone does not imply that its attention ancestors survived.
+    size_t entries = 0;
+    std::unordered_map<const PrefixKey*, bool> ancestors_cached;
+    std::vector<const PrefixKey*> path;
+    for (const auto& item : groups[engine.gdn_groups ? 1 : 0].lru) {
+        bool complete = true;
+        for (size_t g = 2; complete && g < groups.size(); ++g)
+            complete = groups[g].find(*item.key).has_value();
+        if (engine.has_attention && complete) {
+            complete = groups[0].find(*item.key).has_value();
+            path.clear();
+            for (auto key = item.key.get(); complete && key->parent; key = key->parent.get()) {
+                if (auto known = ancestors_cached.find(key); known != ancestors_cached.end()) {
+                    complete = known->second;
+                    break;
+                }
+                path.push_back(key);
+                const int guard = mtp_depth ? key->tokens.front() : -1;
+                complete = groups[0].find(*key->parent, guard).has_value();
+            }
+            for (auto key : path)
+                ancestors_cached.emplace(key, complete);
+        }
+        entries += complete;
+    }
+    return {{"capacity", engine.prefix_entries},
+            {"block_tokens", engine.prefix_block_tokens},
+            {"entries", entries},
+            {"hits", cache_hits},
+            {"cached_tokens", cached_tokens},
+            {"evictions", evictions},
+            {"attention_blocks", groups[0].lru.size()},
+            {"gdn_blocks", gdn_blocks},
+            {"attention_evictions", groups[0].evictions},
+            {"gdn_evictions", gdn_evictions}};
 }
 
 bool Scheduler::contains(const json& id) const {
@@ -513,7 +641,7 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
             }
             if (emitted && propose) {
                 // The first draft reads the last confirmed hidden row. Each subsequent draft
-                // writes one new KV position, possibly across a physical block boundary.
+                // writes one new KV position, possibly across a group block boundary.
                 depth = map_rows(*it, it->position - 1, depth);
                 selections.push_back(output_sample(r, int(rows.size()) - 1, out_index));
                 next.push_back({it, depth, out_index});

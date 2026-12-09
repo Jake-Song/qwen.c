@@ -2,6 +2,7 @@
 #include "engine.hpp"
 #include "json.hpp"
 #include <list>
+#include <optional>
 #include <unordered_map>
 
 namespace fs = std::filesystem;
@@ -42,20 +43,20 @@ Request parse_request(const json&, const Options&, const Config&);
 
 struct PrefixKey {
     std::shared_ptr<const PrefixKey> parent;
+    uint64_t hash;
     std::vector<int> tokens;
-    bool matches(const std::vector<int>& prompt, int end) const;
+    bool operator==(const PrefixKey&) const;
 };
 
 struct Sequence {
     Request request;
     int index = 0, slot = -1, position = 0;
-    std::vector<int> pages, generated;
+    std::vector<int> blocks, generated;
     double last = 0;
     std::vector<int> drafts;
     int accepted_journal = -1, accepted_drafts = 0;
     int replay_until = 0;
-    std::vector<uint64_t> prefix_hashes;
-    std::shared_ptr<const PrefixKey> prefix_key;
+    std::vector<std::shared_ptr<const PrefixKey>> prefix_keys;
     int prefill_end() const;
     int input_at(int position) const;
     const char* finish_reason(const Config&, bool ignore_eos) const;
@@ -71,33 +72,45 @@ class Scheduler {
     Engine& engine;
     int max_rows, mtp_depth, prefill_batch_min;
     int deferred_prefill_steps = 0;
-    // Free slots, and free KV pages in blocks of engine.page_group pages.
-    std::vector<int> slots, blocks;
-    // A checkpoint owns the same full physical KV blocks as its source. Its private recurrent
-    // state ends immediately before the first row a cache hit will execute.
-    struct Prefix {
-        int state, length, lookahead;
-        uint64_t hash;
+    std::vector<int> slots;
+    struct CacheBlock {
         std::shared_ptr<const PrefixKey> key;
-        std::vector<int> pages;
+        int group, lookahead, block_id;
     };
-    using PrefixIterator = std::list<Prefix>::iterator;
-    std::list<Prefix> prefixes; // least recently used first
-    std::unordered_multimap<uint64_t, PrefixIterator> prefix_index;
-    std::vector<int> block_refs, free_states;
-    long long cached_tokens = 0, cache_hits = 0, cache_evictions = 0;
+    struct CacheGroup {
+        using Iterator = std::list<CacheBlock>::iterator;
+        std::list<CacheBlock> lru;
+        std::unordered_multimap<uint64_t, Iterator> index;
+        long long evictions = 0;
+        std::optional<Iterator> find(const PrefixKey&, int lookahead = -1) const;
+        void touch(Iterator it) { lru.splice(lru.end(), lru, it); }
+        void evict(Iterator);
+    };
+    // Group 0 contains attention intervals. Groups 1 and up contain GDN boundary states.
+    std::vector<CacheGroup> groups;
+    struct PoolBlock {
+        int prev = -1, next = -1, refs = 0;
+        std::optional<CacheGroup::Iterator> cached;
+    };
+    // One pool ID backs one logical group block. Idle IDs share a circular queue with a sentinel.
+    const int pool_size;
+    std::vector<PoolBlock> pool;
+    int free_count = 0, free_unhashed = 0;
+    long long cached_tokens = 0, cache_hits = 0;
     std::list<Sequence> active, suspended;
     int required_blocks(const Request&) const;
     int map_rows(Sequence&, int position, int count);
     bool defer_prefill(int decode_rows);
-    PrefixIterator lookup_prefix(const Sequence&, int length, int lookahead);
+    void enqueue_free(int block);
+    void retain_block(int block);
+    void release_block(int block);
+    void evict_block(int block);
+    int allocate_block();
     int start_slot(Sequence&);
     void free_slot(Sequence&);
     void resume_waiting();
     void preempt_youngest();
     ScheduledBatch build_batch();
-    void release_blocks(const std::vector<int>&);
-    void evict(PrefixIterator);
     void save_prefix(Sequence&, int lookahead);
     void finish_mtp(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
                     const Config&, bool ignore_eos);
@@ -110,7 +123,9 @@ public:
     void finish_step(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
                      const Config&, bool ignore_eos);
     json prefix_stats() const;
-    static int required_pages(const Request&);
+    bool fits(const Request& r) const {
+        return !engine.has_attention || required_blocks(r) <= pool_size;
+    }
     bool can_admit(const Request&) const;
     int admit(Request, int index = 0);
     void release(SequenceIterator);
@@ -118,7 +133,7 @@ public:
     bool cancel(const json& id);
     ScheduledBatch next_batch();
     int free_slots() const { return slots.size(); }
-    int free_pages() const { return blocks.size() * engine.page_group; }
+    int free_pages() const { return free_unhashed * engine.pages_per_block(); }
     int running() const { return active.size(); }
     int suspended_count() const { return suspended.size(); }
     bool has_work() const { return !active.empty() || !suspended.empty(); }
