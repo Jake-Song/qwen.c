@@ -18,11 +18,11 @@ if [[ $engine == qwen ]]; then
         --max-pending 32 -- --flash-attention --mtp-k "$drafts" --max-seqs 8 --max-context 32768 \
         --max-batch-tokens 2048 --memory-fraction 0.96 --cuda-graphs 32 --max-waiting 32
 fi
-# The existing A100 reference registers vLLM's stock compile-capable Qwen3.5 implementation.
+# Use the vLLM helpers archived with the original Pi run.
 helpers=$(mktemp -d)
 trap 'rm -rf -- "$helpers"' EXIT
-tar -xzf "$repo/benchmarks/a100-http-vllm-qwen-116-user-tps-raw.tar.gz" -C "$helpers" \
-    --strip-components=2 ./http/serve_vllm.py ./http/qwen35_compile_worker.py
+tar -xzf "$repo/benchmarks/a100-pi-coding-raw.tar.gz" -C "$helpers" \
+    serve_vllm.py qwen35_compile_worker.py
 export PYTHONPATH="$helpers:$PYTHONPATH"
 export VLLM_NO_USAGE_STATS=1 VLLM_SERVER_DEV_MODE=1 VLLM_USE_BREAKABLE_CUDAGRAPH=0
 export TORCHINDUCTOR_COMPILE_THREADS=6 MAX_JOBS=8

@@ -4,19 +4,18 @@ Each group of the phase takes max(FLOP / 312 TFLOP/s, HBM bytes / 1,935 GB/s). W
 HBM and every weight the step needs is read once; activations, launches and syncs cost nothing.
 Every group is memory bound, so the bound is the weight bytes of the experts each layer uses.
 
-Reads the recorded routing, stage times and step trace under benchmarks/.
-Usage: python3 tools/moe_bound.py
+Pass routing, stage times and a step trace with --measurements to compare against a run.
 """
 
+import argparse
 import json
 import math
 from pathlib import Path
 from statistics import mean
 
-BENCH = Path(__file__).resolve().parent.parent / "benchmarks"
 BW, TENSOR = 1.935e12, 312e12
 
-# Qwen3.5-35B-A3B text dimensions; checked against the recorded checkpoint size below.
+# Qwen3.5-35B-A3B text dimensions.
 HIDDEN, VOCAB, EXPERTS, TOP, MID, SHARED, LAYERS, FULL = 2048, 248320, 256, 8, 512, 512, 40, 10
 Q, KV, CHANNELS, VWIDTH, VHEADS, DV, CONV = 16 * 256, 2 * 256, 8192, 4096, 32, 128, 4
 ROWS = 80
@@ -48,9 +47,22 @@ def bound_ms(active):
 
 
 def main():
-    recorded = json.loads((BENCH / "a100-bf16.json").read_text())["checkpoint"]
-    if checkpoint_bytes() != recorded["text_weight_bytes"]:
-        raise ValueError("model dimensions do not match the recorded checkpoint size")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--checkpoint-report", type=Path, help="check model dimensions against a run"
+    )
+    parser.add_argument(
+        "--measurements",
+        nargs=3,
+        type=Path,
+        metavar=("ROUTING", "BREAKDOWN", "TRACE"),
+        help="compare the bounds with these three profiling reports",
+    )
+    args = parser.parse_args()
+    if args.checkpoint_report:
+        recorded = json.loads(args.checkpoint_report.read_text())["checkpoint"]
+        if checkpoint_bytes() != recorded["text_weight_bytes"]:
+            raise ValueError("model dimensions do not match the recorded checkpoint size")
 
     print("Per layer, 80 tokens:")
     groups = [
@@ -76,7 +88,10 @@ def main():
         f" maximum reuse E {TOP}: {bound_ms(TOP):.2f} ms"
     )
 
-    replay = json.loads((BENCH / "a100-moe-tiles.json").read_text())["same_route_replay"]
+    if not args.measurements:
+        return
+    routing, breakdown_path, trace_path = args.measurements
+    replay = json.loads(routing.read_text())["same_route_replay"]
     active = {}
     for sample in replay["samples"]:
         counts = [layer["expert_counts"] for layer in sample["layers"]]
@@ -94,7 +109,7 @@ def main():
     # Stage times of the same three steps on the instance used for the all-step figures. Router
     # and shared stages were stored only by the earlier same-route replay; they do not depend on
     # the tile count mode.
-    breakdown = json.loads((BENCH / "a100-step-breakdown.json").read_text())["runs"]
+    breakdown = json.loads(breakdown_path.read_text())["runs"]
     exact = breakdown["moe-16-exact"]
     e3 = mean(s["active_experts_mean"] for s in exact["samples"])
     stages = exact["mean_stage_ms_across_40_layers"]["16"]
@@ -122,9 +137,9 @@ def main():
         f"  gap {measured3 - bound_ms(e3):5.2f} ms"
     )
 
-    # Average E over all 1,182 decode80 steps. In the bounded-tile trace the MoE time of a step
+    # Average E over the decode80 steps. In the bounded-tile trace the MoE time of a step
     # grows linearly with E; the 1st and 64th steps share their routing with the replay.
-    trace = json.loads((BENCH / "a100-step-trace-16.json").read_text())
+    trace = json.loads(trace_path.read_text())
     cols = trace["columns"]
     a, b = cols.index("moe_after_full_attention_ms"), cols.index("moe_after_delta_net_ms")
     moe = [r[a] + r[b] for r in trace["steps"] if r[0] == ROWS and r[1] == 0]

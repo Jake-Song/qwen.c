@@ -209,7 +209,9 @@ def main():
     parser.add_argument("--served-model-name", default="qwen35")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--max-pending", type=int, default=256)
-    parser.add_argument("--workload", type=Path, default=ROOT / "benchmarks/serving-mixed.jsonl")
+    parser.add_argument(
+        "--workload", type=Path, default=ROOT / "tools/workloads/serving-mixed.jsonl"
+    )
     parser.add_argument(
         "--rates",
         type=rates,

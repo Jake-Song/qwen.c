@@ -3,5 +3,3 @@
 __pycache__/
 
 .ruff_cache/
-
-/benchmarks/cuda-graph-reuse-plan.md
