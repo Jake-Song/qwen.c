@@ -591,15 +591,25 @@ struct Engine::Impl {
         gates.allocate(r * c.value_heads);
         packed.allocate(packed_rows * c.hidden);
         CUDA(cudaMemset(packed.p, 0, packed_rows * c.hidden * sizeof(B)));
-        const size_t gateup_elements = packed_rows * 2 * c.intermediate;
+        size_t gateup_elements = packed_rows * 2 * c.intermediate;
+        const bool enable_delta_chunk = flash && !recurrent_delta && limit >= delta_chunk::width &&
+                                        c.dk % 16 == 0 && c.dv % 16 == 0 &&
+                                        std::count(c.full.begin(), c.full.end(), false);
+        if (enable_delta_chunk) {
+            const size_t full_chunks = max_rows / delta_chunk::width;
+            const size_t chunk_ws =
+                full_chunks * c.value_heads * delta_chunk::chunk_bytes(c.dk, c.dv);
+            gateup_elements = std::max(gateup_elements, (chunk_ws + sizeof(B) - 1) / sizeof(B));
+        }
         gateup.allocate(gateup_elements);
-        // Chunk factors occupy idle MoE workspace. Excess chunks can always run recurrently.
-        if (flash && !recurrent_delta && limit >= delta_chunk::width && c.dk % 16 == 0 &&
-            c.dv % 16 == 0 && std::count(c.full.begin(), c.full.end(), false))
-            delta_capacity = std::min<size_t>(max_rows / delta_chunk::width,
-                                              gateup_elements * sizeof(B) /
-                                                  (c.value_heads * sizeof(delta_chunk::Factors)));
+        // Chunk workspace occupies idle MoE workspace. Excess chunks can always run recurrently.
+        if (enable_delta_chunk)
+            delta_capacity =
+                std::min<size_t>(max_rows / delta_chunk::width,
+                                 gateup_elements * sizeof(B) /
+                                     (c.value_heads * delta_chunk::chunk_bytes(c.dk, c.dv)));
         if (delta_capacity) {
+            delta_chunk::configure(c.dk, c.dv);
             delta_runs.allocate(std::min(delta_capacity, max_seqs));
             delta_starts.allocate(delta_capacity);
             delta_recurrent.allocate(max_seqs);
@@ -729,8 +739,7 @@ struct Engine::Impl {
             c.dk, c.vwidth(), c.channels(), pitch);
         const Segment* recurrent = segments.p;
         if (!delta_plan.runs.empty()) {
-            auto* factors = reinterpret_cast<delta_chunk::Factors*>(gateup.p);
-            delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, factors, delta_qk.p,
+            delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, gateup.p, delta_qk.p,
                                  work.p, gates.p, cache.state.p, context.p, c.key_heads,
                                  c.value_heads, c.dk, c.dv, stream);
             recurrent = delta_recurrent.p;

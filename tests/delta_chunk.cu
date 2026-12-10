@@ -102,7 +102,9 @@ static void run(int dk, int dv, int kh, int vh) {
         Buffer<Segment> seg(slots), small(slots);
         Buffer<int> starts(plan.starts.size());
         Buffer<delta_chunk::Run> runs(plan.runs.size());
-        Buffer<delta_chunk::Factors> factors(plan.starts.size() * vh);
+        Buffer<unsigned char> workspace(plan.starts.size() * vh *
+                                        delta_chunk::chunk_bytes(dk, dv));
+        delta_chunk::configure(dk, dv);
         std::copy(batch.segments.begin(), batch.segments.end(), seg.p);
         std::copy(plan.starts.begin(), plan.starts.end(), starts.p);
         std::copy(plan.runs.begin(), plan.runs.end(), runs.p);
@@ -120,7 +122,7 @@ static void run(int dk, int dv, int kh, int vh) {
         };
         recurrent(seg.p, slots, want.p, reference.p);
         if (!plan.runs.empty()) {
-            delta_chunk::forward(plan, runs.p, starts.p, factors.p, qk.p, values.p, gates.p,
+            delta_chunk::forward(plan, runs.p, starts.p, workspace.p, qk.p, values.p, gates.p,
                                  state.p, got.p, kh, vh, dk, dv);
             recurrent(small.p, plan.recurrent.size(), got.p, state.p);
         } else {
@@ -130,8 +132,9 @@ static void run(int dk, int dv, int kh, int vh) {
         check(cudaDeviceSynchronize());
         std::printf("dk=%d dv=%d kh=%d vh=%d rows=%d chunks=%zu", dk, dv, kh, vh, n,
                     plan.starts.size());
-        compare("output", got.p, want.p, size_t(n) * vw, 0.0005);
-        compare("state", state.p, reference.p, nstate, 0.000003);
+        const bool fla = delta_chunk::use_fla_128(dk, dv);
+        compare("output", got.p, want.p, size_t(n) * vw, fla ? 0.008 : 0.0005);
+        compare("state", state.p, reference.p, nstate, fla ? 0.008 : 0.000003);
         std::puts("");
     }
 }
