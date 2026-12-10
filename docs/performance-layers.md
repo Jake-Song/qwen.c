@@ -2,7 +2,7 @@
 
 `qwen.c`로 `vLLM`보다 높은 성능(출력 처리량 `tok/s`, `TTFT`, `TPOT/ITL`, 꼬리 지연 `p95/p99`)을 내기 위해, 기존 3분류(**HTTP 프런트엔드 / 서빙 프레임워크 / 모델**)를 실제 `Qwen3.5-35B-A3B`(Full Attention 10층 + Gated DeltaNet 30층 + MoE 256E Top-8 + MTP) 서빙 경로에 맞춰 **9개 세부 레이어(+ 모델 연산 6개 하위군)**로 세분화한 문서입니다.
 
-- 관련 문서: [실험 설계](./experiment-design.md) · [벤치마크 설계](./benchmark-design.md)
+- 관련 문서: [실험 설계](./experiment-design.md) · [벤치마크 설계](./benchmark-design.md) · [A100 물리적 하한](./roofline-a100.md) · [H100 물리적 하한](./roofline-h100.md)
 
 ---
 
