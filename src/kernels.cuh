@@ -817,15 +817,58 @@ __global__ void route_256_top8(const B* proj, int pitch, int rows, int* counts, 
 
 constexpr int moe_tile_rows = 16, moe_wide_tile_rows = 32;
 
-__global__ void tile_offsets(const int* counts, int* offsets, int experts, int tile_rows) {
-    int total = 0;
+// 256-thread exclusive prefix sum over routed tile counts. Optionally zeroes `counts` in place so
+// normal forward layers do not need a separate per-layer cudaMemsetAsync before routing.
+__global__ void tile_offsets(int* counts, int* offsets, int experts, int tile_rows,
+                             bool clear_counts = false) {
+    __shared__ int warp_sums[8];
+    const int tid = threadIdx.x;
+    const int lane = tid & 31, warp = tid >> 5;
+    int carry = 0;
 
-    for (int e = 0; e < experts; ++e) {
-        offsets[e] = total;
-        total += (counts[e] + tile_rows - 1) / tile_rows;
+    for (int base = 0; base < experts; base += 256) {
+        const int e = base + tid;
+        int tiles = 0;
+        if (e < experts) {
+            const int c = counts[e];
+            tiles = (c + tile_rows - 1) / tile_rows;
+            if (clear_counts)
+                counts[e] = 0;
+        }
+        int x = tiles;
+#pragma unroll
+        for (int off = 1; off < 32; off <<= 1) {
+            const int n = __shfl_up_sync(0xffffffff, x, off);
+            if (lane >= off)
+                x += n;
+        }
+        if (lane == 31)
+            warp_sums[warp] = x;
+        __syncthreads();
+
+        if (warp == 0) {
+            int w = lane < 8 ? warp_sums[lane] : 0;
+#pragma unroll
+            for (int off = 1; off < 8; off <<= 1) {
+                const int n = __shfl_up_sync(0xffffffff, w, off);
+                if (lane >= off)
+                    w += n;
+            }
+            if (lane < 8)
+                warp_sums[lane] = w;
+        }
+        __syncthreads();
+
+        const int warp_prefix = warp ? warp_sums[warp - 1] : 0;
+        if (e < experts)
+            offsets[e] = carry + warp_prefix + (x - tiles);
+        carry += warp_sums[7];
+        if (base + 256 < experts)
+            __syncthreads();
     }
 
-    offsets[experts] = total;
+    if (!tid)
+        offsets[experts] = carry;
 }
 __global__ void permute(const B* x, B* packed, const int* ids, int* within, const int* offsets,
                         int top, int hidden, int tile_rows) {

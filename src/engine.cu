@@ -204,6 +204,19 @@ struct Stream {
     Stream& operator=(const Stream&) = delete;
 };
 
+struct SyncEvent {
+    cudaEvent_t handle = nullptr;
+    SyncEvent() { CUDA(cudaEventCreateWithFlags(&handle, cudaEventDisableTiming)); }
+    ~SyncEvent() {
+        if (handle)
+            cudaEventDestroy(handle);
+    }
+    SyncEvent(const SyncEvent&) = delete;
+    SyncEvent& operator=(const SyncEvent&) = delete;
+    void record(cudaStream_t stream) { CUDA(cudaEventRecord(handle, stream)); }
+    void wait(cudaStream_t stream) { CUDA(cudaStreamWaitEvent(stream, handle, 0)); }
+};
+
 // Instantiated CUDA graphs by launch key. A key's first step runs directly and its second is
 // captured, so shapes that occur once never pay for a capture; the least recently used graph
 // goes when the cache is full.
@@ -346,13 +359,16 @@ AttentionKernels attention_kernel(int head_dim) {
 
 struct Engine::Impl {
     Config c;
-    Stream engine_stream;
+    Stream engine_stream, aux_stream_obj;
     cudaStream_t stream = engine_stream.handle;
-    Blas blas{stream};
+    cudaStream_t aux_stream = aux_stream_obj.handle;
+    Blas blas{stream}, aux_blas{aux_stream};
+    SyncEvent moe_fork, moe_join;
     GraphCache graphs;
     // Separate shape limits prevent variable FlashAttention layouts from evicting MoE graphs.
     GraphCache mixed_rows, mixed_attention, mixed_head;
-    int max_rows, max_seqs, page_stride, page_count, ff_pitch, draft_depth, prefix_entries;
+    int max_rows, max_seqs, page_stride, page_count, shared_pitch, ff_pitch, draft_depth,
+        prefix_entries;
     Device<B> embedding, head;
     Device<float> final_norm;
     std::vector<Layer> layers;
@@ -414,7 +430,8 @@ struct Engine::Impl {
           mixed_attention(flash_attention ? mixed_graph_buckets : 0),
           mixed_head(flash_attention ? mixed_graph_buckets : 0), max_rows(max_tokens),
           max_seqs(std::min(seqs, max_tokens)), page_stride(ceildiv(limit, page_size)),
-          ff_pitch(ceildiv(c.experts + 2 * c.shared + 1, 8) * 8), draft_depth(mtp_depth),
+          shared_pitch(ceildiv(2 * c.shared + 1, 8) * 8),
+          ff_pitch(ceildiv(c.experts, 8) * 8 + shared_pitch), draft_depth(mtp_depth),
           prefix_entries(requested_prefix_entries), flash(flash_attention) {
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
@@ -507,7 +524,7 @@ struct Engine::Impl {
             l.router_shared = reader.matrices(
                 {p + "gate.weight", p + "shared_expert.gate_proj.weight",
                  p + "shared_expert.up_proj.weight", p + "shared_expert_gate.weight"},
-                size_t(ff_pitch - c.experts - 2 * c.shared - 1) * c.hidden);
+                size_t(shared_pitch - (2 * c.shared + 1)) * c.hidden);
             l.shared_down = reader.matrices({p + "shared_expert.down_proj.weight"});
             if (draft_head) {
                 std::vector<std::string> up, down;
@@ -558,6 +575,7 @@ struct Engine::Impl {
         int max_outputs = std::min(max_rows, max_seqs * (1 + mtp_depth));
         samples.allocate(max_outputs);
         counts.allocate(c.experts);
+        CUDA(cudaMemset(counts.p, 0, c.experts * sizeof(int)));
         offsets.allocate(c.experts + 1);
         x.allocate(r * c.hidden);
         normed.allocate(r * c.hidden);
@@ -958,14 +976,16 @@ struct Engine::Impl {
         }
         sample_final<<<count, 256, 0, stream>>>(winners.p, sampled.p, tiles);
     }
+    B* shared_proj_buffer(int n) const {
+        return proj.p + size_t(ceildiv(n * c.experts, 8)) * 8;
+    }
     void route_experts(Layer& l, int n) {
-        blas.linear(normed.p, l.router_shared.p, proj.p, n, c.hidden, ff_pitch);
-        CUDA(cudaMemsetAsync(counts.p, 0, c.experts * sizeof(int), stream));
+        blas.linear(normed.p, l.router_shared.p, proj.p, n, c.hidden, c.experts);
         if (c.experts == 256 && c.top == 8)
-            route_256_top8<<<ceildiv(n, 4), 128, 0, stream>>>(proj.p, ff_pitch, n, counts.p,
+            route_256_top8<<<ceildiv(n, 4), 128, 0, stream>>>(proj.p, c.experts, n, counts.p,
                                                             expert.p, order.p, route_weights.p);
         else
-            route<<<n, 256, 0, stream>>>(proj.p, ff_pitch, c.experts, c.top, counts.p, expert.p,
+            route<<<n, 256, 0, stream>>>(proj.p, c.experts, c.experts, c.top, counts.p, expert.p,
                                          order.p, route_weights.p);
     }
     // The grid covers the tile bound of `n` rows; the GEMMs read the routed tile count that
@@ -978,7 +998,7 @@ struct Engine::Impl {
                 (*events)[i].record(stream);
         };
         mark(0);
-        tile_offsets<<<1, 1, 0, stream>>>(counts.p, offsets.p, c.experts, tile_rows);
+        tile_offsets<<<1, 256, 0, stream>>>(counts.p, offsets.p, c.experts, tile_rows, !events);
         permute<<<n * c.top, 128, 0, stream>>>(normed.p, packed.p, expert.p, order.p, offsets.p,
                                                c.top, c.hidden, tile_rows);
         mark(1);
@@ -997,25 +1017,48 @@ struct Engine::Impl {
         else
             routed_experts_tiled<moe_tile_rows>(l, n, events);
     }
-    void finish_moe(Layer& l, int n, B* hidden) {
-        swiglu<<<ceildiv(n * c.shared, 256), 256, 0, stream>>>(proj.p, shared_act.p, n, c.shared, ff_pitch,
-                                                    c.experts);
-        blas.linear(shared_act.p, l.shared_down.p, branch.p, n, c.shared, c.hidden);
+    void run_shared_expert(Layer& l, int n, B* shared_proj, Blas& target_blas,
+                           cudaStream_t target_stream) {
+        const B* shared_weights = l.router_shared.p + size_t(c.experts) * c.hidden;
+        target_blas.linear(normed.p, shared_weights, shared_proj, n, c.hidden, shared_pitch);
+        swiglu<<<ceildiv(n * c.shared, 256), 256, 0, target_stream>>>(shared_proj, shared_act.p, n,
+                                                                      c.shared, shared_pitch, 0);
+        target_blas.linear(shared_act.p, l.shared_down.p, branch.p, n, c.shared, c.hidden);
+    }
+    void run_moe(Layer& l, int n, B* hidden) {
+        B* shared_proj = shared_proj_buffer(n);
+        // Fork aux_stream after post_norm so the shared expert overlaps the routed experts inside
+        // both eager execution and captured CUDA graphs.
+        moe_fork.record(stream);
+        moe_fork.wait(aux_stream);
+
+        route_experts(l, n);
+        run_shared_expert(l, n, shared_proj, aux_blas, aux_stream);
+        moe_join.record(aux_stream);
+
+        routed_experts(l, n);
+        moe_join.wait(stream);
+
         combine<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(
-            hidden, packed.p, order.p, route_weights.p, branch.p, proj.p, ff_pitch,
-            c.experts + 2 * c.shared, c.top, c.hidden, n * c.hidden);
+            hidden, packed.p, order.p, route_weights.p, branch.p, shared_proj, shared_pitch,
+            2 * c.shared, c.top, c.hidden, n * c.hidden);
     }
     void profile_moe(Layer& l, int n, MoeLayerProfile& result) {
         ExpertEvents expert_events;
         Event router_start, shared_end;
+        B* shared_proj = shared_proj_buffer(n);
         router_start.record(stream);
         route_experts(l, n);
         routed_experts(l, n, &expert_events);
-        finish_moe(l, n, x.p);
+        run_shared_expert(l, n, shared_proj, blas, stream);
+        combine<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(
+            x.p, packed.p, order.p, route_weights.p, branch.p, shared_proj, shared_pitch,
+            2 * c.shared, c.top, c.hidden, n * c.hidden);
         shared_end.record(stream);
         result.counts.resize(c.experts);
         CUDA(cudaMemcpy(result.counts.data(), counts.p, c.experts * sizeof(int),
                         cudaMemcpyDeviceToHost));
+        CUDA(cudaMemsetAsync(counts.p, 0, c.experts * sizeof(int), stream));
         result.router_ms = router_start.until(expert_events.front());
         result.shared_ms = expert_events.back().until(shared_end);
 
@@ -1107,9 +1150,7 @@ void Engine::Impl::layer_output(Layer& l, int n, Event* mixer_end, MoeLayerProfi
     if (profile) {
         profile_moe(l, n, *profile);
     } else {
-        route_experts(l, n);
-        routed_experts(l, n);
-        finish_moe(l, n, x.p);
+        run_moe(l, n, x.p);
     }
 }
 
@@ -1216,9 +1257,7 @@ void Engine::Impl::forward_draft(int n, int count, bool from_target, B* kv) {
     B* selected = mtp_input.p;
     mtp::selected_residual<<<count, 256, 0, stream>>>(x.p, branch.p, samples.p, selected, c.hidden);
     norm<<<count, 256, 0, stream>>>(selected, l.post_norm.p, normed.p, c.hidden, c.eps);
-    route_experts(l, count);
-    routed_experts(l, count);
-    finish_moe(l, count, selected);
+    run_moe(l, count, selected);
     norm<<<count, 256, 0, stream>>>(selected, mtp_norm.p, normed.p, c.hidden, c.eps);
     mtp::scatter<<<count, 256, 0, stream>>>(normed.p, samples.p, mtp_hidden.p, c.hidden);
     sample_hidden(count);

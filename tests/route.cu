@@ -73,7 +73,41 @@ static void test(int rows) {
     cudaEventDestroy(end);
 }
 
+static void test_tile_offsets() {
+    for (int experts : {1, 17, 32, 255, 256, 513}) {
+        for (int tile_rows : {16, 32}) {
+            for (bool clear : {false, true}) {
+                Buffer<int> counts(experts), offsets(experts + 1);
+                int expected_total = 0;
+                Buffer<int> expected(experts + 1);
+                for (int e = 0; e < experts; ++e) {
+                    const int c = int(mix64(e * 131 + experts * 17 + tile_rows) % 70);
+                    counts.p[e] = e % 3 == 0 ? 0 : c;
+                    expected.p[e] = expected_total;
+                    expected_total += (counts.p[e] + tile_rows - 1) / tile_rows;
+                }
+                expected.p[experts] = expected_total;
+                std::memset(offsets.p, -1, (experts + 1) * sizeof(int));
+
+                tile_offsets<<<1, 256>>>(counts.p, offsets.p, experts, tile_rows, clear);
+                check(cudaDeviceSynchronize());
+
+                if (std::memcmp(offsets.p, expected.p, (experts + 1) * sizeof(int)))
+                    throw std::runtime_error("parallel tile_offsets differed from reference");
+                if (clear) {
+                    for (int e = 0; e < experts; ++e) {
+                        if (counts.p[e] != 0)
+                            throw std::runtime_error("tile_offsets did not clear counts");
+                    }
+                }
+            }
+        }
+    }
+    std::printf("tile_offsets bitwise checks passed\n");
+}
+
 int main() {
+    test_tile_offsets();
     for (int rows : {1, 106, 425, 2048})
         test(rows);
 }
