@@ -12,19 +12,38 @@
 // For a 32-row tile, reuse each loaded weight fragment across two 16-row MMA fragments.
 namespace moe_gemm {
 using kernels::B;
+using kernels::moe_prefill_tile_rows;
 using kernels::moe_tile_rows;
 using kernels::moe_wide_tile_rows;
 
-constexpr int bk = 64, stages = 4, warps = 4, threads = 32 * warps;
+constexpr int bk = 64, n_warps = 4;
 
+template <int tile_rows>
+__host__ __device__ constexpr int m_warps_for() {
+    return tile_rows >= 64 ? 2 : 1;
+}
+template <int tile_rows>
+__host__ __device__ constexpr int stages_for() {
+    return tile_rows >= 64 ? 3 : 4;
+}
+template <int tile_rows>
+__host__ __device__ constexpr int threads_for() {
+    return 32 * m_warps_for<tile_rows>() * n_warps;
+}
 template <int cols, int tile_rows>
-constexpr int smem_bytes() {
-    return stages * (tile_rows + cols) * bk * int(sizeof(B));
+__host__ __device__ constexpr int smem_bytes() {
+    return stages_for<tile_rows>() * (tile_rows + cols) * bk * int(sizeof(B));
 }
 
 __device__ inline void copy16(void* smem, const void* global) {
     unsigned s = unsigned(__cvta_generic_to_shared(smem));
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(global));
+}
+__device__ inline void copy16_pred(void* smem, const void* global, bool valid) {
+    unsigned s = unsigned(__cvta_generic_to_shared(smem));
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+                 ::"r"(s), "l"(global), "r"(valid ? 16 : 0)
+                 : "memory");
 }
 __device__ inline void commit() {
     asm volatile("cp.async.commit_group;\n" ::);
@@ -54,12 +73,22 @@ __device__ inline int swizzle(int row, int chunk) {
 // With `swiglu`, the block's columns are `cols / 2` gate columns and the matching up columns
 // (the second half of each expert's 2 * mid rows), interleaved so that every warp holds both
 // halves of its outputs; it writes silu(gate) * up, rounded as the separate swiglu kernel does.
+// `swiglu == true` gathers unpermuted token rows directly via `tile_to_slot[row] / top` (avoiding
+// physical BF16 permute copies); `swiglu == false` scatters valid tile rows directly into token
+// slot order `y[tile_to_slot[row]]` as 16B-coalesced `uint4` writes so `combine` reads contiguously.
 template <int cols, bool swiglu, int tile_rows>
-__global__ void __launch_bounds__(threads)
-    expert_gemm(const B* x, const B* w, B* y, const int* offsets, int experts, int k, int n) {
-    constexpr int row_fragments = tile_rows / 16;
-    constexpr int frags = cols / warps / 8; // n8 fragments per warp
-    static_assert(cols % (8 * warps) == 0 && (!swiglu || frags % 2 == 0) && frags % 2 == 0);
+__global__ void __launch_bounds__(threads_for<tile_rows>())
+    expert_gemm(const B* __restrict__ x, const B* __restrict__ w, B* __restrict__ y,
+                const int* __restrict__ offsets, const int* __restrict__ expert_counts,
+                const int* __restrict__ tile_to_slot, int experts, int top, int k, int n) {
+    constexpr int m_warps = m_warps_for<tile_rows>();
+    constexpr int stages = stages_for<tile_rows>();
+    constexpr int threads = threads_for<tile_rows>();
+    constexpr int warp_rows = tile_rows / m_warps;
+    constexpr int row_fragments = warp_rows / 16;
+    constexpr int frags = cols / n_warps / 8; // n8 fragments per N-warp
+    static_assert(cols % (8 * n_warps) == 0 && (!swiglu || frags % 2 == 0) && frags % 2 == 0);
+    static_assert(tile_rows % (16 * m_warps) == 0);
     const int tile = blockIdx.x, block_col = blockIdx.y * (swiglu ? cols / 2 : cols);
 
     if (tile >= offsets[experts])
@@ -67,6 +96,8 @@ __global__ void __launch_bounds__(threads)
 
     __shared__ int owner;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int wm = warp / n_warps, wn = warp % n_warps;
+    const int warp_row0 = wm * warp_rows;
 
     if (!tid) {
         int lo = 0, hi = experts;
@@ -84,11 +115,13 @@ __global__ void __launch_bounds__(threads)
     }
 
     __syncthreads();
+    const int owner_e = owner;
+    const int tile_row0 = tile * tile_rows;
+    const int valid_rows = expert_counts[owner_e] - (tile - offsets[owner_e]) * tile_rows;
     extern __shared__ __align__(128) unsigned char memory[];
     B* sx = reinterpret_cast<B*>(memory);        // [stages][tile_rows][bk]
     B* sw = sx + stages * tile_rows * bk;         // [stages][cols][bk]
-    const B* xt = x + size_t(tile) * tile_rows * k;
-    const B* we = w + size_t(owner) * (swiglu ? 2 * n : n) * k;
+    const B* we = w + size_t(owner_e) * (swiglu ? 2 * n : n) * k;
     // The weight row behind each shared row this thread loads.
     constexpr int loads = cols * bk / 8 / threads;
     const B* wrow[loads];
@@ -99,8 +132,8 @@ __global__ void __launch_bounds__(threads)
         int global = block_col + row;
 
         if (swiglu) {
-            // Shared rows of warp v: gate columns, then the same up columns.
-            const int per = cols / warps, half = per / 2, v = row / per, r = row % per;
+            // Shared rows of N-warp v: gate columns, then the same up columns.
+            const int per = cols / n_warps, half = per / 2, v = row / per, r = row % per;
             global = block_col + v * half + r % half + (r >= half ? n : 0);
         }
 
@@ -108,13 +141,29 @@ __global__ void __launch_bounds__(threads)
         wsmem[j] = swizzle(row, chunk);
     }
 
+    constexpr int x_row_stride = threads / 8;
     const int xchunk = tid % 8;
+    const B* xrow_ptr[row_fragments];
+    bool xrow_valid[row_fragments];
+#pragma unroll
+    for (int r = 0; r < row_fragments; ++r) {
+        const int xrow = tid / 8 + x_row_stride * r;
+        const bool valid = xrow < valid_rows;
+        xrow_valid[r] = valid;
+        if constexpr (swiglu) {
+            const int src_row = valid ? tile_to_slot[size_t(tile_row0) + xrow] / top : 0;
+            xrow_ptr[r] = x + size_t(src_row) * k + xchunk * 8;
+        } else {
+            xrow_ptr[r] = x + (size_t(tile_row0) + xrow) * k + xchunk * 8;
+        }
+    }
+
     auto load = [&](int stage, int k0) {
 #pragma unroll
         for (int r = 0; r < row_fragments; ++r) {
-            const int xrow = tid / 8 + 16 * r;
-            copy16(sx + stage * tile_rows * bk + swizzle(xrow, xchunk),
-                   xt + size_t(xrow) * k + k0 + xchunk * 8);
+            const int xrow = tid / 8 + x_row_stride * r;
+            copy16_pred(sx + stage * tile_rows * bk + swizzle(xrow, xchunk),
+                        xrow_ptr[r] + k0, xrow_valid[r]);
         }
         B* dst = sw + stage * cols * bk;
 
@@ -142,14 +191,14 @@ __global__ void __launch_bounds__(threads)
 
         commit();
         const B* ax = sx + (step % stages) * tile_rows * bk;
-        const B* aw = sw + (step % stages) * cols * bk + warp * frags * 8 * bk;
+        const B* aw = sw + (step % stages) * cols * bk + wn * frags * 8 * bk;
 
 #pragma unroll
         for (int kk = 0; kk < bk / 16; ++kk) {
             unsigned a[row_fragments][4];
 #pragma unroll
             for (int r = 0; r < row_fragments; ++r)
-                ldmatrix4(a[r], ax + swizzle((lane & 15) + 16 * r, 2 * kk + (lane >> 4)));
+                ldmatrix4(a[r], ax + swizzle(warp_row0 + (lane & 15) + 16 * r, 2 * kk + (lane >> 4)));
 #pragma unroll
             for (int f = 0; f < frags; f += 2) {
                 unsigned b[4];
@@ -167,15 +216,14 @@ __global__ void __launch_bounds__(threads)
 
     wait<0>();
     const int g = lane >> 2, c2 = 2 * (lane & 3);
+    if constexpr (swiglu) {
+        const int half = frags / 2;
 #pragma unroll
-    for (int r = 0; r < row_fragments; ++r) {
-        const size_t row0 = size_t(tile) * tile_rows + 16 * r + g;
-        if constexpr (swiglu) {
-            const int half = frags / 2;
-
+        for (int r = 0; r < row_fragments; ++r) {
+            const size_t row0 = size_t(tile_row0) + warp_row0 + 16 * r + g;
 #pragma unroll
             for (int f = 0; f < half; ++f) {
-                const int col = block_col + warp * half * 8 + f * 8 + c2;
+                const int col = block_col + wn * half * 8 + f * 8 + c2;
 #pragma unroll
                 for (int h = 0; h < 2; ++h) {
                     float out[2];
@@ -190,20 +238,41 @@ __global__ void __launch_bounds__(threads)
                         __floats2bfloat162_rn(out[0], out[1]);
                 }
             }
-        } else {
+        }
+    } else {
+        // Stage BF16 output tile in SMEM, then scatter valid rows as coalesced 16B `uint4` writes
+        // into `[rows, top, hidden]` slot order.
+        __syncthreads();
+        B* sout = reinterpret_cast<B*>(memory);
+#pragma unroll
+        for (int r = 0; r < row_fragments; ++r) {
+            const int rbase = warp_row0 + 16 * r + g;
 #pragma unroll
             for (int f = 0; f < frags; ++f) {
-                const int col = block_col + warp * frags * 8 + f * 8 + c2;
+                const int c_local = wn * frags * 8 + f * 8 + c2;
 #pragma unroll
                 for (int h = 0; h < 2; ++h)
-                    *reinterpret_cast<__nv_bfloat162*>(y + (row0 + 8 * h) * n + col) =
+                    *reinterpret_cast<__nv_bfloat162*>(sout + (rbase + 8 * h) * cols + c_local) =
                         __floats2bfloat162_rn(acc[r][f][2 * h], acc[r][f][2 * h + 1]);
+            }
+        }
+        __syncthreads();
+        constexpr int chunks_per_row = cols / 8;
+        constexpr int rows_per_step = threads / chunks_per_row;
+        const int c_idx = tid % chunks_per_row;
+        const int r_off = tid / chunks_per_row;
+#pragma unroll
+        for (int r = r_off; r < tile_rows; r += rows_per_step) {
+            if (r < valid_rows) {
+                const int slot = tile_to_slot[size_t(tile_row0) + r];
+                reinterpret_cast<uint4*>(y + size_t(slot) * n + block_col)[c_idx] =
+                    reinterpret_cast<const uint4*>(sout + r * cols)[c_idx];
             }
         }
     }
 }
 
-// Packed rows [tiles * tile_rows][hidden] -> activated -> packed rows.
+// Token rows [rows][hidden] -> activated [tiles * tile_rows][mid] -> slot-ordered [rows * top][hidden].
 // Requires hidden and mid to be multiples of 64.
 struct Experts {
     static constexpr int up_cols = 128, down_wide = 128, down_narrow = 64;
@@ -223,24 +292,34 @@ struct Experts {
     static void configure() {
         configure_tiles<moe_tile_rows>();
         configure_tiles<moe_wide_tile_rows>();
+        configure_tiles<moe_prefill_tile_rows>();
     }
     template <int tile_rows>
-    static void up(const B* packed, const B* w, B* activated, const int* offsets, int experts,
+    static void up(const B* tokens, const B* w, B* activated, const int* offsets,
+                   const int* expert_counts, const int* tile_to_slot, int experts, int top,
                    int tiles, int hidden, int mid, cudaStream_t stream) {
         expert_gemm<up_cols, true, tile_rows>
-            <<<dim3(tiles, mid / (up_cols / 2)), threads, smem_bytes<up_cols, tile_rows>(), stream>>>(
-                packed, w, activated, offsets, experts, hidden, mid);
+            <<<dim3(tiles, mid / (up_cols / 2)), threads_for<tile_rows>(),
+               smem_bytes<up_cols, tile_rows>(), stream>>>(
+                tokens, w, activated, offsets, expert_counts, tile_to_slot, experts, top, hidden,
+                mid);
     }
     template <int tile_rows>
-    static void down(const B* activated, const B* w, B* packed, const int* offsets, int experts,
+    static void down(const B* activated, const B* w, B* routed_out, const int* offsets,
+                     const int* expert_counts, const int* tile_to_slot, int experts, int top,
                      int tiles, int hidden, int mid, cudaStream_t stream) {
         if (hidden % down_wide == 0)
             expert_gemm<down_wide, false, tile_rows>
-                <<<dim3(tiles, hidden / down_wide), threads, smem_bytes<down_wide, tile_rows>(), stream>>>(
-                    activated, w, packed, offsets, experts, mid, hidden);
+                <<<dim3(tiles, hidden / down_wide), threads_for<tile_rows>(),
+                   smem_bytes<down_wide, tile_rows>(), stream>>>(
+                    activated, w, routed_out, offsets, expert_counts, tile_to_slot, experts, top,
+                    mid, hidden);
         else
             expert_gemm<down_narrow, false, tile_rows>
-                <<<dim3(tiles, hidden / down_narrow), threads, smem_bytes<down_narrow, tile_rows>(), stream>>>(activated, w, packed, offsets, experts, mid, hidden);
+                <<<dim3(tiles, hidden / down_narrow), threads_for<tile_rows>(),
+                   smem_bytes<down_narrow, tile_rows>(), stream>>>(
+                    activated, w, routed_out, offsets, expert_counts, tile_to_slot, experts, top,
+                    mid, hidden);
     }
 };
 } // namespace moe_gemm

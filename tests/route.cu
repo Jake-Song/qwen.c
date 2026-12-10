@@ -75,7 +75,7 @@ static void test(int rows) {
 
 static void test_tile_offsets() {
     for (int experts : {1, 17, 32, 255, 256, 513}) {
-        for (int tile_rows : {16, 32}) {
+        for (int tile_rows : {16, 32, 64}) {
             for (bool clear : {false, true}) {
                 Buffer<int> counts(experts), offsets(experts + 1);
                 int expected_total = 0;

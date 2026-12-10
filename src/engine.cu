@@ -385,7 +385,7 @@ struct Engine::Impl {
     std::vector<ConvolutionTile> conv_tiles;
     Device<ConvolutionTile> conv_tile_device;
     Device<Sample> samples;
-    Device<int> page_table, counts, offsets, expert, order, sampled;
+    Device<int> page_table, counts, expert_counts, offsets, expert, order, tile_to_slot, sampled;
     Device<B> x, normed, proj, work, context, branch, packed, gateup, activated, shared_act,
         route_weights, logits;
     Device<float> delta_qk;
@@ -439,9 +439,12 @@ struct Engine::Impl {
         if (gpu.major < 8)
             throw std::runtime_error("BF16 inference requires an Ampere or newer GPU (SM80+)");
 
-        const size_t packed_rows = std::max(
+        const size_t packed_rows = std::max({
             size_t(tile_bound(max_rows, c.top, c.experts, moe_tile_rows)) * moe_tile_rows,
-            size_t(tile_bound(max_rows, c.top, c.experts, moe_wide_tile_rows)) * moe_wide_tile_rows);
+            size_t(tile_bound(max_rows, c.top, c.experts, moe_wide_tile_rows)) * moe_wide_tile_rows,
+            size_t(tile_bound(max_rows, c.top, c.experts, moe_prefill_tile_rows)) *
+                moe_prefill_tile_rows,
+        });
         int largest_proj = std::max({ff_pitch, c.channels() + c.vwidth() + 2 * c.value_heads,
                                      2 * (c.qwidth() + c.kvwidth())});
 
@@ -576,7 +579,9 @@ struct Engine::Impl {
         samples.allocate(max_outputs);
         counts.allocate(c.experts);
         CUDA(cudaMemset(counts.p, 0, c.experts * sizeof(int)));
+        expert_counts.allocate(c.experts);
         offsets.allocate(c.experts + 1);
+        tile_to_slot.allocate(packed_rows);
         x.allocate(r * c.hidden);
         normed.allocate(r * c.hidden);
         branch.allocate(r * c.hidden);
@@ -589,8 +594,7 @@ struct Engine::Impl {
         route_weights.allocate(r * c.top);
         delta_qk.allocate(r * 2 * c.kwidth());
         gates.allocate(r * c.value_heads);
-        packed.allocate(packed_rows * c.hidden);
-        CUDA(cudaMemset(packed.p, 0, packed_rows * c.hidden * sizeof(B)));
+        packed.allocate(r * c.top * c.hidden);
         size_t gateup_elements = packed_rows * 2 * c.intermediate;
         const bool enable_delta_chunk = flash && !recurrent_delta && limit >= delta_chunk::width &&
                                         c.dk % 16 == 0 && c.dv % 16 == 0 &&
@@ -724,19 +728,37 @@ struct Engine::Impl {
     void delta(Layer& l, LayerCache& cache, int n, int ns) {
         int pitch = c.channels() + c.vwidth() + 2 * c.value_heads;
         blas.linear(normed.p, l.input_proj.p, proj.p, n, c.hidden, pitch);
-        int blocks = ceildiv(c.channels(), 128);
-        if (conv_tiles.empty()) {
-            convolution<verify><<<dim3(blocks, ns), 128, 0, stream>>>(
-                proj.p, l.conv.p, cache.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
-                l.conv_journal.p, draft_depth);
+        if (!verify && c.conv == 4 && c.channels() % 4 == 0 && pitch % 4 == 0) {
+            const int blocks4 = ceildiv(c.channels() / 4, 64);
+            if (conv_tiles.empty()) {
+                convolution_k4_vec4<false><<<dim3(blocks4, ns), 64, 0, stream>>>(
+                    proj.p, l.conv.p, cache.history.p, work.p, segments.p, c.channels(), pitch);
+            } else {
+                convolution_k4_vec4<true><<<dim3(blocks4, conv_tiles.size()), 64, 0, stream>>>(
+                    proj.p, l.conv.p, cache.history.p, work.p, segments.p, c.channels(), pitch,
+                    conv_tile_device.p);
+            }
         } else {
-            convolution<verify, true><<<dim3(blocks, conv_tiles.size()), 128, 0, stream>>>(
-                proj.p, l.conv.p, cache.history.p, work.p, segments.p, c.channels(), pitch, c.conv,
-                l.conv_journal.p, draft_depth, conv_tile_device.p);
+            int blocks = ceildiv(c.channels(), 128);
+            if (conv_tiles.empty()) {
+                convolution<verify><<<dim3(blocks, ns), 128, 0, stream>>>(
+                    proj.p, l.conv.p, cache.history.p, work.p, segments.p, c.channels(), pitch,
+                    c.conv, l.conv_journal.p, draft_depth);
+            } else {
+                convolution<verify, true><<<dim3(blocks, conv_tiles.size()), 128, 0, stream>>>(
+                    proj.p, l.conv.p, cache.history.p, work.p, segments.p, c.channels(), pitch,
+                    c.conv, l.conv_journal.p, draft_depth, conv_tile_device.p);
+            }
         }
-        delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(
-            work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads, c.value_heads,
-            c.dk, c.vwidth(), c.channels(), pitch);
+        if (c.dk == 128 && c.channels() % 4 == 0 && pitch % 4 == 0) {
+            delta_inputs_128<<<dim3(n, ceildiv(c.key_heads, 8)), 256, 0, stream>>>(
+                work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads,
+                c.value_heads, c.vwidth(), c.channels(), pitch);
+        } else {
+            delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(
+                work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads,
+                c.value_heads, c.dk, c.vwidth(), c.channels(), pitch);
+        }
         const Segment* recurrent = segments.p;
         if (!delta_plan.runs.empty()) {
             delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, gateup.p, delta_qk.p,
@@ -759,9 +781,15 @@ struct Engine::Impl {
                     draft_depth);
         }
 
-        gated_norm<<<dim3(n, c.value_heads), 256, 0, stream>>>(context.p, proj.p,
-                                                               l.gated_norm_weight.p, c.value_heads,
-                                                               c.dv, pitch, c.channels(), c.eps);
+        if (c.dv == 128 && c.channels() % 4 == 0 && pitch % 4 == 0) {
+            gated_norm_128<<<dim3(n, ceildiv(c.value_heads, 8)), 256, 0, stream>>>(
+                context.p, proj.p, l.gated_norm_weight.p, c.value_heads, pitch, c.channels(),
+                c.eps);
+        } else {
+            gated_norm<<<dim3(n, c.value_heads), 256, 0, stream>>>(
+                context.p, proj.p, l.gated_norm_weight.p, c.value_heads, c.dv, pitch, c.channels(),
+                c.eps);
+        }
         blas.linear(context.p, l.output_proj.p, branch.p, n, c.vwidth(), c.hidden);
     }
     // Group the rows into query tiles, single rows first and each kind longest first, then split
@@ -1007,21 +1035,26 @@ struct Engine::Impl {
                 (*events)[i].record(stream);
         };
         mark(0);
-        tile_offsets<<<1, 256, 0, stream>>>(counts.p, offsets.p, c.experts, tile_rows, !events);
-        permute<<<n * c.top, 128, 0, stream>>>(normed.p, packed.p, expert.p, order.p, offsets.p,
-                                               c.top, c.hidden, tile_rows);
+        tile_offsets<<<1, 256, 0, stream>>>(counts.p, offsets.p, c.experts, tile_rows, !events,
+                                            expert_counts.p);
+        build_slot_map<<<ceildiv(n * c.top, 256), 256, 0, stream>>>(
+            expert.p, order.p, offsets.p, tile_to_slot.p, n * c.top, tile_rows);
         mark(1);
-        moe_gemm::Experts::up<tile_rows>(packed.p, l.expert_up.p, activated.p, offsets.p, c.experts, bound,
-                              c.hidden, c.intermediate, stream);
+        moe_gemm::Experts::up<tile_rows>(normed.p, l.expert_up.p, activated.p, offsets.p,
+                                         expert_counts.p, tile_to_slot.p, c.experts, c.top, bound,
+                                         c.hidden, c.intermediate, stream);
         mark(2);
-        moe_gemm::Experts::down<tile_rows>(activated.p, l.expert_down.p, packed.p, offsets.p, c.experts, bound,
-                                c.hidden, c.intermediate, stream);
+        moe_gemm::Experts::down<tile_rows>(activated.p, l.expert_down.p, packed.p, offsets.p,
+                                           expert_counts.p, tile_to_slot.p, c.experts, c.top, bound,
+                                           c.hidden, c.intermediate, stream);
         mark(3);
     }
     void routed_experts(Layer& l, int n, ExpertEvents* events = nullptr) {
-        // Wider tiles reuse the weights across more tokens. Keep smaller tiles when the
-        // average routing load is low enough that padding would dominate the extra rows.
-        if (n * c.top >= 32 * c.experts)
+        // Wider tiles reuse weights across more tokens. Keep smaller tiles when average routing
+        // load is low enough that padding would dominate the extra rows.
+        if (n * c.top >= 128 * c.experts)
+            routed_experts_tiled<moe_prefill_tile_rows>(l, n, events);
+        else if (n * c.top >= 32 * c.experts)
             routed_experts_tiled<moe_wide_tile_rows>(l, n, events);
         else
             routed_experts_tiled<moe_tile_rows>(l, n, events);
@@ -1030,11 +1063,14 @@ struct Engine::Impl {
                            cudaStream_t target_stream) {
         const B* shared_weights = l.router_shared.p + size_t(c.experts) * c.hidden;
         target_blas.linear(normed.p, shared_weights, shared_proj, n, c.hidden, shared_pitch);
-        swiglu<<<ceildiv(n * c.shared, 256), 256, 0, target_stream>>>(shared_proj, shared_act.p, n,
+        const int swiglu_items =
+            (c.shared % 8 == 0 && shared_pitch % 8 == 0) ? n * (c.shared >> 3) : n * c.shared;
+        swiglu<<<ceildiv(swiglu_items, 256), 256, 0, target_stream>>>(shared_proj, shared_act.p, n,
                                                                       c.shared, shared_pitch, 0);
         target_blas.linear(shared_act.p, l.shared_down.p, branch.p, n, c.shared, c.hidden);
     }
-    void run_moe(Layer& l, int n, B* hidden) {
+    void run_moe(Layer& l, int n, B* hidden, const float* next_norm_w = nullptr,
+                 B* next_normed = nullptr) {
         B* shared_proj = shared_proj_buffer(n);
         // Fork aux_stream after post_norm so the shared expert overlaps the routed experts inside
         // both eager execution and captured CUDA graphs.
@@ -1048,9 +1084,15 @@ struct Engine::Impl {
         routed_experts(l, n);
         moe_join.wait(stream);
 
-        combine<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(
-            hidden, packed.p, order.p, route_weights.p, branch.p, shared_proj, shared_pitch,
-            2 * c.shared, c.top, c.hidden, n * c.hidden);
+        if (next_norm_w) {
+            combine_vec<true><<<n, 256, 0, stream>>>(
+                hidden, packed.p, route_weights.p, branch.p, shared_proj, shared_pitch,
+                2 * c.shared, c.top, c.hidden, next_norm_w, next_normed, c.eps);
+        } else {
+            combine_vec<false><<<n, 256, 0, stream>>>(
+                hidden, packed.p, route_weights.p, branch.p, shared_proj, shared_pitch,
+                2 * c.shared, c.top, c.hidden);
+        }
     }
     void profile_moe(Layer& l, int n, MoeLayerProfile& result) {
         ExpertEvents expert_events;
@@ -1060,9 +1102,9 @@ struct Engine::Impl {
         route_experts(l, n);
         routed_experts(l, n, &expert_events);
         run_shared_expert(l, n, shared_proj, blas, stream);
-        combine<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(
-            x.p, packed.p, order.p, route_weights.p, branch.p, shared_proj, shared_pitch,
-            2 * c.shared, c.top, c.hidden, n * c.hidden);
+        combine_vec<false><<<n, 256, 0, stream>>>(
+            x.p, packed.p, route_weights.p, branch.p, shared_proj, shared_pitch, 2 * c.shared,
+            c.top, c.hidden);
         shared_end.record(stream);
         result.counts.resize(c.experts);
         CUDA(cudaMemcpy(result.counts.data(), counts.p, c.experts * sizeof(int),
@@ -1081,7 +1123,7 @@ struct Engine::Impl {
     void forward_mixed(int n, int ns, int outputs, bool verify);
     void layer_input(Layer& l, int n);
     void layer_output(Layer& l, int n, Event* mixer_end = nullptr,
-                      MoeLayerProfile* profile = nullptr);
+                      MoeLayerProfile* profile = nullptr, const float* next_norm_w = nullptr);
     void forward_head(int n, int outputs);
     void forward_draft(int n, int count, bool from_target, B* kv);
     std::vector<long long> graph_key(std::initializer_list<long long> head) const;
@@ -1151,15 +1193,20 @@ void Engine::Impl::layer_input(Layer& l, int n) {
     norm<<<n, 256, 0, stream>>>(x.p, l.input_norm.p, normed.p, c.hidden, c.eps);
 }
 
-void Engine::Impl::layer_output(Layer& l, int n, Event* mixer_end, MoeLayerProfile* profile) {
-    residual<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(x.p, branch.p, n * c.hidden);
-    if (mixer_end)
+void Engine::Impl::layer_output(Layer& l, int n, Event* mixer_end, MoeLayerProfile* profile,
+                                const float* next_norm_w) {
+    if (mixer_end) {
+        residual<<<ceildiv(n * c.hidden, 256), 256, 0, stream>>>(x.p, branch.p, n * c.hidden);
         mixer_end->record(stream);
-    norm<<<n, 256, 0, stream>>>(x.p, l.post_norm.p, normed.p, c.hidden, c.eps);
+        norm<<<n, 256, 0, stream>>>(x.p, l.post_norm.p, normed.p, c.hidden, c.eps);
+    } else {
+        residual_norm<<<n, 256, 0, stream>>>(x.p, branch.p, l.post_norm.p, normed.p, c.hidden,
+                                             c.eps);
+    }
     if (profile) {
         profile_moe(l, n, *profile);
     } else {
-        run_moe(l, n, x.p);
+        run_moe(l, n, x.p, next_norm_w, next_norm_w ? normed.p : nullptr);
     }
 }
 
@@ -1173,10 +1220,15 @@ void Engine::Impl::forward(int n, int ns, int outputs, bool verify, Event* marks
     if (marks)
         marks[1].record(stream);
 
+    const bool fuse_next_norm = !marks && !profile;
+    if (fuse_next_norm && layer_count > 0)
+        layer_input(layers[0], n);
+
     for (size_t i = 0; i < layer_count; ++i) {
         auto& l = layers[i];
         auto& cache = scratch ? *scratch : l.cache;
-        layer_input(l, n);
+        if (!fuse_next_norm)
+            layer_input(l, n);
 
         if (c.full[i])
             full_attention(l, cache.kv.p, n);
@@ -1185,8 +1237,10 @@ void Engine::Impl::forward(int n, int ns, int outputs, bool verify, Event* marks
         else
             delta(l, cache, n, ns);
 
+        const float* next_norm =
+            (fuse_next_norm && i + 1 < layer_count) ? layers[i + 1].input_norm.p : nullptr;
         layer_output(l, n, marks ? &marks[2 + 2 * i] : nullptr,
-                     profile ? &(*profile)[i] : nullptr);
+                     profile ? &(*profile)[i] : nullptr, next_norm);
 
         if (marks)
             marks[3 + 2 * i].record(stream);
@@ -1211,19 +1265,21 @@ void Engine::Impl::forward_mixed(int n, int ns, int outputs, bool verify) {
         const bool has_attention = first < next;
         auto& cache = has_attention ? mixed_attention : mixed_rows;
         cache.run(stream, has_attention ? attention_bucket : row_bucket, next, [&] {
-            if (previous == end)
+            if (previous == end) {
                 embed<<<n, 256, 0, stream>>>(rows.p, embedding.p, x.p, c.hidden);
-            else
-                layer_output(layers[previous], n);
+                if (first < end)
+                    layer_input(layers[first], n);
+            } else {
+                const float* next_norm = (first < end) ? layers[first].input_norm.p : nullptr;
+                layer_output(layers[previous], n, nullptr, nullptr, next_norm);
+            }
 
             for (size_t i = first; i < next; ++i) {
                 auto& l = layers[i];
-                layer_input(l, n);
                 full_attention(l, l.cache.kv.p, n);
-                layer_output(l, n);
+                const float* next_norm = (i + 1 < end) ? layers[i + 1].input_norm.p : nullptr;
+                layer_output(l, n, nullptr, nullptr, next_norm);
             }
-            if (next < end)
-                layer_input(layers[next], n);
         });
 
         if (next < end) {
@@ -1266,8 +1322,7 @@ void Engine::Impl::forward_draft(int n, int count, bool from_target, B* kv) {
     B* selected = mtp_input.p;
     mtp::selected_residual<<<count, 256, 0, stream>>>(x.p, branch.p, samples.p, selected, c.hidden);
     norm<<<count, 256, 0, stream>>>(selected, l.post_norm.p, normed.p, c.hidden, c.eps);
-    run_moe(l, count, selected);
-    norm<<<count, 256, 0, stream>>>(selected, mtp_norm.p, normed.p, c.hidden, c.eps);
+    run_moe(l, count, selected, mtp_norm.p, normed.p);
     mtp::scatter<<<count, 256, 0, stream>>>(normed.p, samples.p, mtp_hidden.p, c.hidden);
     sample_hidden(count);
 }

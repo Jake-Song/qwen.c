@@ -124,25 +124,31 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
     }
 
     Buffer<B> x(size_t(rows) * hidden), w1(size_t(experts) * 2 * mid * hidden),
-        w2(size_t(experts) * hidden * mid), packed(packed_rows * hidden),
+        w2(size_t(experts) * hidden * mid), routed_out(size_t(rows) * top * hidden),
         reference_packed(packed_rows * hidden), activated(packed_rows * mid),
         reference_activated(packed_rows * mid), gateup(packed_rows * 2 * mid);
-    Buffer<int> d_counts(experts), offsets(experts + 1), ids(expert.size()), order(expert.size());
+    Buffer<int> d_counts(experts), expert_counts(experts), offsets(experts + 1), ids(expert.size()),
+        order(expert.size()), within_buf(expert.size()), tile_to_slot(packed_rows);
     fill<<<1024, 256>>>(x.p, x.n, 1, 1.0f);
     fill<<<1024, 256>>>(w1.p, w1.n, 2, 0.05f);
     fill<<<1024, 256>>>(w2.p, w2.n, 3, 0.05f);
     // Padding rows and tiles past the routed count hold a sentinel that must survive.
     const B sentinel = __float2bfloat16(1234.0f);
-    check(cudaMemset(packed.p, 0, packed.n * sizeof(B)));
+    check(cudaMemset(reference_packed.p, 0, reference_packed.n * sizeof(B)));
     std::vector<B> marked(activated.n, sentinel);
     activated.upload(marked);
     reference_activated.upload(marked);
+    std::vector<B> out_marked(routed_out.n, sentinel);
+    routed_out.upload(out_marked);
     d_counts.upload(counts);
     ids.upload(expert);
     order.upload(within);
-    tile_offsets<<<1, 256>>>(d_counts.p, offsets.p, experts, tile_rows);
-    permute<<<rows * top, 128>>>(x.p, packed.p, ids.p, order.p, offsets.p, top, hidden, tile_rows);
-    check(cudaMemcpy(reference_packed.p, packed.p, packed.n * sizeof(B), cudaMemcpyDeviceToDevice));
+    within_buf.upload(within);
+    tile_offsets<<<1, 256>>>(d_counts.p, offsets.p, experts, tile_rows, false, expert_counts.p);
+    build_slot_map<<<(int(expert.size()) + 255) / 256, 256>>>(
+        ids.p, within_buf.p, offsets.p, tile_to_slot.p, int(expert.size()), tile_rows);
+    permute<<<rows * top, 128>>>(x.p, reference_packed.p, ids.p, order.p, offsets.p, top, hidden,
+                                 tile_rows);
     std::vector<int> host_offsets = offsets.host();
     const int tiles = host_offsets[experts];
     std::printf("hidden %d mid %d experts %d top %d rows %d: %d of %d %d-row tiles\n", hidden, mid,
@@ -167,10 +173,11 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
                                   tiles, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
     };
     auto fused = [&] {
-        moe_gemm::Experts::up<tile_rows>(packed.p, w1.p, activated.p, offsets.p, experts, bound, hidden, mid,
-                              0);
-        moe_gemm::Experts::down<tile_rows>(activated.p, w2.p, packed.p, offsets.p, experts, bound, hidden, mid,
-                                0);
+        moe_gemm::Experts::up<tile_rows>(x.p, w1.p, activated.p, offsets.p, expert_counts.p,
+                                         tile_to_slot.p, experts, top, bound, hidden, mid, 0);
+        moe_gemm::Experts::down<tile_rows>(activated.p, w2.p, routed_out.p, offsets.p,
+                                           expert_counts.p, tile_to_slot.p, experts, top, bound,
+                                           hidden, mid, 0);
     };
     reference();
     fused();
@@ -185,19 +192,17 @@ static void run(int hidden, int mid, int experts, int top, int rows, std::mt1993
         if (__bfloat162float(act[i]) != __bfloat162float(sentinel))
             throw std::runtime_error("a block past the routed tiles wrote its output");
 
-    auto out = packed.host(), ref_out = reference_packed.host();
+    auto out = routed_out.host(), ref_out = reference_packed.host();
     // The down GEMM's inputs already differ by rounding; compare the rows tokens read.
-    std::vector<B> gathered, ref_gathered;
+    std::vector<B> ref_gathered;
     auto final_rows = order.host();
 
     for (int dst : final_rows) {
-        gathered.insert(gathered.end(), out.begin() + size_t(dst) * hidden,
-                        out.begin() + size_t(dst + 1) * hidden);
         ref_gathered.insert(ref_gathered.end(), ref_out.begin() + size_t(dst) * hidden,
                             ref_out.begin() + size_t(dst + 1) * hidden);
     }
 
-    compare("routed", gathered, ref_gathered, final_rows.size(), hidden);
+    compare("routed", out, ref_gathered, final_rows.size(), hidden);
     std::printf("\n");
 
     // Timing: the cuBLAS path also needs the host tile count, which this excludes.
@@ -236,13 +241,18 @@ int main(int argc, char** argv) {
         // one request, small batches, 106 slots, 106 slots with three drafts, a prefill step.
         run<moe_tile_rows>(64, 64, 8, 2, 5, rng, blas);
         run<moe_tile_rows>(64, 64, 8, 2, 80, rng, blas);
-        for (int rows : {1, 8, 32, 80, 106, 424, 2048}) {
+        for (int rows : {1, 8, 32, 80, 106, 424, 2048, 8192}) {
             auto same_routing = rng;
-            run<moe_tile_rows>(2048, 512, 256, 8, rows, rng, blas);
+            auto same_routing_64 = rng;
+            if (rows <= 2048)
+                run<moe_tile_rows>(2048, 512, 256, 8, rows, rng, blas);
             if (rows >= 424)
                 run<moe_wide_tile_rows>(2048, 512, 256, 8, rows, same_routing, blas);
+            if (rows >= 2048)
+                run<moe_prefill_tile_rows>(2048, 512, 256, 8, rows, same_routing_64, blas);
         }
         run<moe_wide_tile_rows>(64, 64, 8, 2, 80, rng, blas);
+        run<moe_prefill_tile_rows>(64, 64, 8, 2, 80, rng, blas);
         cublasDestroy(blas);
         std::printf("passed\n");
     } catch (const std::exception& e) {

@@ -48,27 +48,225 @@ __device__ inline float block_sum(float x) {
     return sums[0];
 }
 
-__global__ void embed(const Row* rows, const B* table, B* x, int hidden) {
+__global__ void embed(const Row* __restrict__ rows, const B* __restrict__ table,
+                      B* __restrict__ x, int hidden) {
     int row = blockIdx.x;
-
+    const B* src = table + size_t(rows[row].token) * hidden;
+    B* dst = x + size_t(row) * hidden;
+    if ((hidden & 7) == 0) {
+        const int vecs = hidden >> 3;
+        const uint4* s4 = reinterpret_cast<const uint4*>(src);
+        uint4* d4 = reinterpret_cast<uint4*>(dst);
+        for (int i = threadIdx.x; i < vecs; i += blockDim.x)
+            d4[i] = s4[i];
+        return;
+    }
     for (int i = threadIdx.x; i < hidden; i += blockDim.x)
-        x[size_t(row) * hidden + i] = table[size_t(rows[row].token) * hidden + i];
+        dst[i] = src[i];
 }
 
-__global__ void norm(const B* x, const float* w, B* out, int width, float eps,
-                     const Sample* select = nullptr) {
+__global__ void norm(const B* __restrict__ x, const float* __restrict__ w, B* __restrict__ out,
+                     int width, float eps, const Sample* __restrict__ select = nullptr) {
     size_t src = size_t(select ? select[blockIdx.x].row : int(blockIdx.x)) * width;
+    const B* xp = x + src;
+    B* op = out + size_t(blockIdx.x) * width;
+    if ((width & 7) == 0) {
+        const int vecs = width >> 3;
+        const uint4* x4 = reinterpret_cast<const uint4*>(xp);
+        uint4* o4 = reinterpret_cast<uint4*>(op);
+        const float4* w4 = reinterpret_cast<const float4*>(w);
+        float sum = 0.0f;
+        if (vecs <= blockDim.x) {
+            uint4 xv{};
+            if (threadIdx.x < vecs) {
+                xv = x4[threadIdx.x];
+                const __nv_bfloat162* p = reinterpret_cast<const __nv_bfloat162*>(&xv);
+#pragma unroll
+                for (int k = 0; k < 4; ++k) {
+                    float2 vf = __bfloat1622float2(p[k]);
+                    sum += vf.x * vf.x + vf.y * vf.y;
+                }
+            }
+            float scale = rsqrtf(block_sum(sum) / width + eps);
+            if (threadIdx.x < vecs) {
+                const __nv_bfloat162* p = reinterpret_cast<const __nv_bfloat162*>(&xv);
+                float4 wa = w4[2 * threadIdx.x];
+                float4 wb = w4[2 * threadIdx.x + 1];
+                float2 v0 = __bfloat1622float2(p[0]);
+                float2 v1 = __bfloat1622float2(p[1]);
+                float2 v2 = __bfloat1622float2(p[2]);
+                float2 v3 = __bfloat1622float2(p[3]);
+                uint4 ov;
+                __nv_bfloat162* q = reinterpret_cast<__nv_bfloat162*>(&ov);
+                q[0] = __floats2bfloat162_rn(v0.x * scale * (1.0f + wa.x),
+                                             v0.y * scale * (1.0f + wa.y));
+                q[1] = __floats2bfloat162_rn(v1.x * scale * (1.0f + wa.z),
+                                             v1.y * scale * (1.0f + wa.w));
+                q[2] = __floats2bfloat162_rn(v2.x * scale * (1.0f + wb.x),
+                                             v2.y * scale * (1.0f + wb.y));
+                q[3] = __floats2bfloat162_rn(v3.x * scale * (1.0f + wb.z),
+                                             v3.y * scale * (1.0f + wb.w));
+                o4[threadIdx.x] = ov;
+            }
+            return;
+        }
+        for (int i = threadIdx.x; i < vecs; i += blockDim.x) {
+            uint4 xv = x4[i];
+            const __nv_bfloat162* p = reinterpret_cast<const __nv_bfloat162*>(&xv);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                float2 vf = __bfloat1622float2(p[k]);
+                sum += vf.x * vf.x + vf.y * vf.y;
+            }
+        }
+        float scale = rsqrtf(block_sum(sum) / width + eps);
+        for (int i = threadIdx.x; i < vecs; i += blockDim.x) {
+            uint4 xv = x4[i];
+            const __nv_bfloat162* p = reinterpret_cast<const __nv_bfloat162*>(&xv);
+            float4 wa = w4[2 * i];
+            float4 wb = w4[2 * i + 1];
+            float2 v0 = __bfloat1622float2(p[0]);
+            float2 v1 = __bfloat1622float2(p[1]);
+            float2 v2 = __bfloat1622float2(p[2]);
+            float2 v3 = __bfloat1622float2(p[3]);
+            uint4 ov;
+            __nv_bfloat162* q = reinterpret_cast<__nv_bfloat162*>(&ov);
+            q[0] = __floats2bfloat162_rn(v0.x * scale * (1.0f + wa.x),
+                                         v0.y * scale * (1.0f + wa.y));
+            q[1] = __floats2bfloat162_rn(v1.x * scale * (1.0f + wa.z),
+                                         v1.y * scale * (1.0f + wa.w));
+            q[2] = __floats2bfloat162_rn(v2.x * scale * (1.0f + wb.x),
+                                         v2.y * scale * (1.0f + wb.y));
+            q[3] = __floats2bfloat162_rn(v3.x * scale * (1.0f + wb.z),
+                                         v3.y * scale * (1.0f + wb.w));
+            o4[i] = ov;
+        }
+        return;
+    }
+
     float sum = 0;
 
     for (int i = threadIdx.x; i < width; i += blockDim.x) {
-        float a = f(x[src + i]);
+        float a = f(xp[i]);
         sum += a * a;
     }
 
     float scale = rsqrtf(block_sum(sum) / width + eps);
 
     for (int i = threadIdx.x; i < width; i += blockDim.x)
-        out[size_t(blockIdx.x) * width + i] = bf(f(x[src + i]) * scale * (1.0f + w[i]));
+        op[i] = bf(f(xp[i]) * scale * (1.0f + w[i]));
+}
+
+// Fused residual add + RMSNorm: x[row] = bf(x[row] + y[row]), out[row] = rmsnorm(x[row], w).
+__global__ void residual_norm(B* __restrict__ x, const B* __restrict__ y,
+                              const float* __restrict__ w, B* __restrict__ out, int width,
+                              float eps) {
+    const size_t base = size_t(blockIdx.x) * width;
+    B* xp = x + base;
+    const B* yp = y + base;
+    B* op = out + base;
+    if ((width & 7) == 0) {
+        const int vecs = width >> 3;
+        uint4* x4 = reinterpret_cast<uint4*>(xp);
+        const uint4* y4 = reinterpret_cast<const uint4*>(yp);
+        uint4* o4 = reinterpret_cast<uint4*>(op);
+        const float4* w4 = reinterpret_cast<const float4*>(w);
+        float sum = 0.0f;
+        if (vecs <= blockDim.x) {
+            uint4 xv{};
+            if (threadIdx.x < vecs) {
+                uint4 av = x4[threadIdx.x];
+                uint4 bv = y4[threadIdx.x];
+                const __nv_bfloat162* ap = reinterpret_cast<const __nv_bfloat162*>(&av);
+                const __nv_bfloat162* bp = reinterpret_cast<const __nv_bfloat162*>(&bv);
+                __nv_bfloat162* rp = reinterpret_cast<__nv_bfloat162*>(&xv);
+#pragma unroll
+                for (int k = 0; k < 4; ++k) {
+                    float2 af = __bfloat1622float2(ap[k]);
+                    float2 bf2 = __bfloat1622float2(bp[k]);
+                    __nv_bfloat162 r2 = __floats2bfloat162_rn(af.x + bf2.x, af.y + bf2.y);
+                    rp[k] = r2;
+                    float2 rf = __bfloat1622float2(r2);
+                    sum += rf.x * rf.x + rf.y * rf.y;
+                }
+                x4[threadIdx.x] = xv;
+            }
+            float scale = rsqrtf(block_sum(sum) / width + eps);
+            if (threadIdx.x < vecs) {
+                const __nv_bfloat162* rp = reinterpret_cast<const __nv_bfloat162*>(&xv);
+                float4 wa = w4[2 * threadIdx.x];
+                float4 wb = w4[2 * threadIdx.x + 1];
+                float2 v0 = __bfloat1622float2(rp[0]);
+                float2 v1 = __bfloat1622float2(rp[1]);
+                float2 v2 = __bfloat1622float2(rp[2]);
+                float2 v3 = __bfloat1622float2(rp[3]);
+                uint4 ov;
+                __nv_bfloat162* q = reinterpret_cast<__nv_bfloat162*>(&ov);
+                q[0] = __floats2bfloat162_rn(v0.x * scale * (1.0f + wa.x),
+                                             v0.y * scale * (1.0f + wa.y));
+                q[1] = __floats2bfloat162_rn(v1.x * scale * (1.0f + wa.z),
+                                             v1.y * scale * (1.0f + wa.w));
+                q[2] = __floats2bfloat162_rn(v2.x * scale * (1.0f + wb.x),
+                                             v2.y * scale * (1.0f + wb.y));
+                q[3] = __floats2bfloat162_rn(v3.x * scale * (1.0f + wb.z),
+                                             v3.y * scale * (1.0f + wb.w));
+                o4[threadIdx.x] = ov;
+            }
+            return;
+        }
+        for (int i = threadIdx.x; i < vecs; i += blockDim.x) {
+            uint4 av = x4[i];
+            uint4 bv = y4[i];
+            const __nv_bfloat162* ap = reinterpret_cast<const __nv_bfloat162*>(&av);
+            const __nv_bfloat162* bp = reinterpret_cast<const __nv_bfloat162*>(&bv);
+            uint4 rv;
+            __nv_bfloat162* rp = reinterpret_cast<__nv_bfloat162*>(&rv);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                float2 af = __bfloat1622float2(ap[k]);
+                float2 bf2 = __bfloat1622float2(bp[k]);
+                __nv_bfloat162 r2 = __floats2bfloat162_rn(af.x + bf2.x, af.y + bf2.y);
+                rp[k] = r2;
+                float2 rf = __bfloat1622float2(r2);
+                sum += rf.x * rf.x + rf.y * rf.y;
+            }
+            x4[i] = rv;
+        }
+        float scale = rsqrtf(block_sum(sum) / width + eps);
+        for (int i = threadIdx.x; i < vecs; i += blockDim.x) {
+            uint4 xv = x4[i];
+            const __nv_bfloat162* rp = reinterpret_cast<const __nv_bfloat162*>(&xv);
+            float4 wa = w4[2 * i];
+            float4 wb = w4[2 * i + 1];
+            float2 v0 = __bfloat1622float2(rp[0]);
+            float2 v1 = __bfloat1622float2(rp[1]);
+            float2 v2 = __bfloat1622float2(rp[2]);
+            float2 v3 = __bfloat1622float2(rp[3]);
+            uint4 ov;
+            __nv_bfloat162* q = reinterpret_cast<__nv_bfloat162*>(&ov);
+            q[0] = __floats2bfloat162_rn(v0.x * scale * (1.0f + wa.x),
+                                         v0.y * scale * (1.0f + wa.y));
+            q[1] = __floats2bfloat162_rn(v1.x * scale * (1.0f + wa.z),
+                                         v1.y * scale * (1.0f + wa.w));
+            q[2] = __floats2bfloat162_rn(v2.x * scale * (1.0f + wb.x),
+                                         v2.y * scale * (1.0f + wb.y));
+            q[3] = __floats2bfloat162_rn(v3.x * scale * (1.0f + wb.z),
+                                         v3.y * scale * (1.0f + wb.w));
+            o4[i] = ov;
+        }
+        return;
+    }
+
+    float sum = 0.0f;
+    for (int i = threadIdx.x; i < width; i += blockDim.x) {
+        B r = bf(f(xp[i]) + f(yp[i]));
+        xp[i] = r;
+        float a = f(r);
+        sum += a * a;
+    }
+    float scale = rsqrtf(block_sum(sum) / width + eps);
+    for (int i = threadIdx.x; i < width; i += blockDim.x)
+        op[i] = bf(f(xp[i]) * scale * (1.0f + w[i]));
 }
 
 __global__ void residual(B* x, const B* y, int n) {
@@ -530,12 +728,16 @@ __global__ void convolution(const B* proj, const B* weights, B* history, B* valu
         window[k] = s.position ? f(history[start + source * channels]) : 0;
     }
 
+    float w[8];
+    for (int k = 0; k < kernel; ++k)
+        w[k] = f(weights[c * kernel + k]);
+
     for (int t = s.first + offset; t < s.first + offset + length; ++t) {
         window[kernel - 1] = f(proj[size_t(t) * pitch + c]);
         float dot = 0;
 
         for (int k = 0; k < kernel; ++k)
-            dot += window[k] * f(weights[c * kernel + k]);
+            dot += window[k] * w[k];
 
         values[size_t(t) * channels + c] = bf(silu(rounded(dot)));
 
@@ -571,6 +773,152 @@ __global__ void convolution(const B* proj, const B* weights, B* history, B* valu
         history[start + k * channels] = bf(window[k]);
 }
 
+// Fast path for causal conv1d with kernel == 4, verify == false, and channels/pitch % 4 == 0.
+// Processes 4 consecutive channels per thread via 8-byte `uint2` loads/stores, hoists all 16
+// weights into registers once, and issues 4 independent timestep loads per unrolled step.
+template <bool tiled = false>
+__global__ void convolution_k4_vec4(const B* __restrict__ proj, const B* __restrict__ weights,
+                                    B* __restrict__ history, B* __restrict__ values,
+                                    const Segment* __restrict__ segments, int channels, int pitch,
+                                    const ConvolutionTile* __restrict__ tiles = nullptr) {
+    const int c4 = blockIdx.x * blockDim.x + threadIdx.x;
+    const int c0 = c4 << 2;
+    if (c0 >= channels)
+        return;
+
+    int segment = blockIdx.y, offset = 0;
+    if constexpr (tiled) {
+        segment = tiles[blockIdx.y].segment;
+        offset = tiles[blockIdx.y].offset;
+    }
+    const Segment s = segments[segment];
+    int length = s.length;
+    if constexpr (tiled)
+        length = tiles[blockIdx.y].length;
+
+    // Load 4x4 weights [c0..c0+3][0..3] once into registers (1 uint2 per channel).
+    float w[4][4];
+#pragma unroll
+    for (int ch = 0; ch < 4; ++ch) {
+        const uint2 wv = *reinterpret_cast<const uint2*>(weights + size_t(c0 + ch) * 4);
+        const __nv_bfloat162* wp = reinterpret_cast<const __nv_bfloat162*>(&wv);
+        const float2 a = __bfloat1622float2(wp[0]);
+        const float2 b = __bfloat1622float2(wp[1]);
+        w[ch][0] = a.x;
+        w[ch][1] = a.y;
+        w[ch][2] = b.x;
+        w[ch][3] = b.y;
+    }
+
+    auto load4 = [](const B* p, float (&dst)[4]) {
+        const uint2 v = *reinterpret_cast<const uint2*>(p);
+        const __nv_bfloat162* vp = reinterpret_cast<const __nv_bfloat162*>(&v);
+        const float2 a = __bfloat1622float2(vp[0]);
+        const float2 b = __bfloat1622float2(vp[1]);
+        dst[0] = a.x;
+        dst[1] = a.y;
+        dst[2] = b.x;
+        dst[3] = b.y;
+    };
+    auto store4 = [](B* p, const float (&src)[4]) {
+        uint2 v;
+        __nv_bfloat162* vp = reinterpret_cast<__nv_bfloat162*>(&v);
+        vp[0] = __floats2bfloat162_rn(src[0], src[1]);
+        vp[1] = __floats2bfloat162_rn(src[2], src[3]);
+        *reinterpret_cast<uint2*>(p) = v;
+    };
+
+    const size_t hist_base = size_t(s.slot) * 3 * channels + c0;
+    float win0[4], win1[4], win2[4];
+    auto seed_tap = [&](int k, float (&dst)[4]) {
+        if constexpr (tiled) {
+            if (offset + k >= 3) {
+                load4(proj + size_t(s.first + offset - 3 + k) * pitch + c0, dst);
+                return;
+            }
+        }
+        if (s.position) {
+            load4(history + hist_base + size_t(k) * channels, dst);
+        } else {
+            dst[0] = dst[1] = dst[2] = dst[3] = 0.0f;
+        }
+    };
+    seed_tap(0, win0);
+    seed_tap(1, win1);
+    seed_tap(2, win2);
+
+    auto emit = [&](B* dst, const float (&a)[4], const float (&b)[4], const float (&c)[4],
+                    const float (&d)[4]) {
+        float out[4];
+#pragma unroll
+        for (int ch = 0; ch < 4; ++ch) {
+            float dot = ((a[ch] * w[ch][0] + b[ch] * w[ch][1]) + c[ch] * w[ch][2]) +
+                        d[ch] * w[ch][3];
+            out[ch] = silu(rounded(dot));
+        }
+        store4(dst, out);
+    };
+
+    int t = s.first + offset;
+    const int end_t = t + length;
+    for (; t + 4 <= end_t; t += 4) {
+        const uint2 r0 = *reinterpret_cast<const uint2*>(proj + size_t(t + 0) * pitch + c0);
+        const uint2 r1 = *reinterpret_cast<const uint2*>(proj + size_t(t + 1) * pitch + c0);
+        const uint2 r2 = *reinterpret_cast<const uint2*>(proj + size_t(t + 2) * pitch + c0);
+        const uint2 r3 = *reinterpret_cast<const uint2*>(proj + size_t(t + 3) * pitch + c0);
+        auto unpack = [](uint2 v, float (&dst)[4]) {
+            const __nv_bfloat162* vp = reinterpret_cast<const __nv_bfloat162*>(&v);
+            const float2 a = __bfloat1622float2(vp[0]);
+            const float2 b = __bfloat1622float2(vp[1]);
+            dst[0] = a.x;
+            dst[1] = a.y;
+            dst[2] = b.x;
+            dst[3] = b.y;
+        };
+        float x0[4], x1[4], x2[4], x3[4];
+        unpack(r0, x0);
+        unpack(r1, x1);
+        unpack(r2, x2);
+        unpack(r3, x3);
+
+        emit(values + size_t(t + 0) * channels + c0, win0, win1, win2, x0);
+        emit(values + size_t(t + 1) * channels + c0, win1, win2, x0, x1);
+        emit(values + size_t(t + 2) * channels + c0, win2, x0, x1, x2);
+        emit(values + size_t(t + 3) * channels + c0, x0, x1, x2, x3);
+
+#pragma unroll
+        for (int ch = 0; ch < 4; ++ch) {
+            win0[ch] = x1[ch];
+            win1[ch] = x2[ch];
+            win2[ch] = x3[ch];
+        }
+    }
+    for (; t < end_t; ++t) {
+        float x[4];
+        load4(proj + size_t(t) * pitch + c0, x);
+        emit(values + size_t(t) * channels + c0, win0, win1, win2, x);
+#pragma unroll
+        for (int ch = 0; ch < 4; ++ch) {
+            win0[ch] = win1[ch];
+            win1[ch] = win2[ch];
+            win2[ch] = x[ch];
+        }
+    }
+
+    if constexpr (tiled) {
+        if (offset)
+            return;
+        if (length < s.length) {
+            load4(proj + size_t(s.first + s.length - 3) * pitch + c0, win0);
+            load4(proj + size_t(s.first + s.length - 2) * pitch + c0, win1);
+            load4(proj + size_t(s.first + s.length - 1) * pitch + c0, win2);
+        }
+    }
+    store4(history + hist_base + size_t(0) * channels, win0);
+    store4(history + hist_base + size_t(1) * channels, win1);
+    store4(history + hist_base + size_t(2) * channels, win2);
+}
+
 __global__ void delta_inputs(const B* values, const B* proj, const float* alog, const float* bias,
                              float* qk, float2* gates, int kh, int vh, int dk, int vw, int channels,
                              int pitch) {
@@ -593,6 +941,47 @@ __global__ void delta_inputs(const B* values, const B* proj, const float* alog, 
         float softplus = fmaxf(a, 0) + log1pf(expf(-fabsf(a)));
         gates[size_t(r) * vh + vhead] =
             make_float2(expf(-expf(alog[vhead]) * softplus), rounded(sigmoid(f(b[vhead]))));
+    }
+}
+
+// Fast warp-per-head path for dk == 128 and channels % 4 == 0.
+// Grid: (n, ceil(kh / 8)), Block: 256 (8 warps, zero __syncthreads, zero SMEM).
+__global__ void delta_inputs_128(const B* __restrict__ values, const B* __restrict__ proj,
+                                 const float* __restrict__ alog, const float* __restrict__ bias,
+                                 float* __restrict__ qk, float2* __restrict__ gates, int kh, int vh,
+                                 int vw, int channels, int pitch) {
+    const int r = blockIdx.x;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.y * 8 + warp;
+    const int kw = kh * 128;
+
+    if (h < kh) {
+        const B* v = values + size_t(r) * channels + h * 128;
+        const uint2 qv = reinterpret_cast<const uint2*>(v)[lane];
+        const uint2 kv = reinterpret_cast<const uint2*>(v + kw)[lane];
+        const __nv_bfloat162* qp = reinterpret_cast<const __nv_bfloat162*>(&qv);
+        const __nv_bfloat162* kp = reinterpret_cast<const __nv_bfloat162*>(&kv);
+        const float2 qa = __bfloat1622float2(qp[0]), qb = __bfloat1622float2(qp[1]);
+        const float2 ka = __bfloat1622float2(kp[0]), kb = __bfloat1622float2(kp[1]);
+        const float q_sq = qa.x * qa.x + qa.y * qa.y + qb.x * qb.x + qb.y * qb.y;
+        const float k_sq = ka.x * ka.x + ka.y * ka.y + kb.x * kb.x + kb.y * kb.y;
+        const float qs = rsqrtf(warp_sum(q_sq) + 1e-6f) * rsqrtf(128.0f);
+        const float ks = rsqrtf(warp_sum(k_sq) + 1e-6f);
+        float* dest = qk + size_t(r) * 2 * kw + h * 128;
+        reinterpret_cast<float4*>(dest)[lane] =
+            make_float4(qa.x * qs, qa.y * qs, qb.x * qs, qb.y * qs);
+        reinterpret_cast<float4*>(dest + kw)[lane] =
+            make_float4(ka.x * ks, ka.y * ks, kb.x * ks, kb.y * ks);
+    }
+
+    if (blockIdx.y == 0) {
+        const B* b = proj + size_t(r) * pitch + channels + vw;
+        for (int vhead = threadIdx.x; vhead < vh; vhead += blockDim.x) {
+            const float a = f(b[vh + vhead]) + bias[vhead];
+            const float softplus = fmaxf(a, 0.0f) + log1pf(expf(-fabsf(a)));
+            gates[size_t(r) * vh + vhead] =
+                make_float2(expf(-expf(alog[vhead]) * softplus), rounded(sigmoid(f(b[vhead]))));
+        }
     }
 }
 
@@ -713,6 +1102,37 @@ __global__ void gated_norm(B* values, const B* proj, const float* weight, int vh
     }
 }
 
+// Fast warp-per-head path for dv == 128 and channels/pitch % 4 == 0.
+// Grid: (n, ceil(vh / 8)), Block: 256 (8 warps, zero __syncthreads, zero SMEM).
+__global__ void gated_norm_128(B* __restrict__ values, const B* __restrict__ proj,
+                               const float* __restrict__ weight, int vh, int pitch, int channels,
+                               float eps) {
+    const int r = blockIdx.x;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.y * 8 + warp;
+    if (h >= vh)
+        return;
+
+    B* v = values + (size_t(r) * vh + h) * 128;
+    const B* zp = proj + size_t(r) * pitch + channels + h * 128;
+    const uint2 xv = reinterpret_cast<const uint2*>(v)[lane];
+    const uint2 zv = reinterpret_cast<const uint2*>(zp)[lane];
+    const float4 wv = reinterpret_cast<const float4*>(weight)[lane];
+    const __nv_bfloat162* xp = reinterpret_cast<const __nv_bfloat162*>(&xv);
+    const __nv_bfloat162* zp2 = reinterpret_cast<const __nv_bfloat162*>(&zv);
+    const float2 xa = __bfloat1622float2(xp[0]), xb = __bfloat1622float2(xp[1]);
+    const float2 za = __bfloat1622float2(zp2[0]), zb = __bfloat1622float2(zp2[1]);
+    const float sq = xa.x * xa.x + xa.y * xa.y + xb.x * xb.x + xb.y * xb.y;
+    const float scale = rsqrtf(warp_sum(sq) * (1.0f / 128.0f) + eps);
+    uint2 ov;
+    __nv_bfloat162* op = reinterpret_cast<__nv_bfloat162*>(&ov);
+    op[0] = __floats2bfloat162_rn(rounded(xa.x * scale) * wv.x * silu(za.x),
+                                  rounded(xa.y * scale) * wv.y * silu(za.y));
+    op[1] = __floats2bfloat162_rn(rounded(xb.x * scale) * wv.z * silu(zb.x),
+                                  rounded(xb.y * scale) * wv.w * silu(zb.y));
+    reinterpret_cast<uint2*>(v)[lane] = ov;
+}
+
 // Sort the router scores within each token and count assignments on-device.
 __global__ void route(const B* proj, int pitch, int experts, int top, int* counts, int* expert,
                       int* within, B* weight) {
@@ -815,12 +1235,13 @@ __global__ void route_256_top8(const B* proj, int pitch, int rows, int* counts, 
     }
 }
 
-constexpr int moe_tile_rows = 16, moe_wide_tile_rows = 32;
+constexpr int moe_tile_rows = 16, moe_wide_tile_rows = 32, moe_prefill_tile_rows = 64;
 
-// 256-thread exclusive prefix sum over routed tile counts. Optionally zeroes `counts` in place so
-// normal forward layers do not need a separate per-layer cudaMemsetAsync before routing.
+// 256-thread exclusive prefix sum over routed tile counts. Optionally copies the per-expert
+// token counts into `saved_counts` and zeroes `counts` in place so normal forward layers do not
+// need a separate per-layer cudaMemsetAsync before routing.
 __global__ void tile_offsets(int* counts, int* offsets, int experts, int tile_rows,
-                             bool clear_counts = false) {
+                             bool clear_counts = false, int* saved_counts = nullptr) {
     __shared__ int warp_sums[8];
     const int tid = threadIdx.x;
     const int lane = tid & 31, warp = tid >> 5;
@@ -832,6 +1253,8 @@ __global__ void tile_offsets(int* counts, int* offsets, int experts, int tile_ro
         if (e < experts) {
             const int c = counts[e];
             tiles = (c + tile_rows - 1) / tile_rows;
+            if (saved_counts)
+                saved_counts[e] = c;
             if (clear_counts)
                 counts[e] = 0;
         }
@@ -870,6 +1293,18 @@ __global__ void tile_offsets(int* counts, int* offsets, int experts, int tile_ro
     if (!tid)
         offsets[experts] = carry;
 }
+// Index-only replacement for `permute`: maps each routed tile slot `dst` back to its assignment
+// index `a = row * top + rank`, allowing `expert_gemm` to gather inputs and scatter outputs directly.
+__global__ void build_slot_map(const int* __restrict__ ids, const int* __restrict__ within,
+                               const int* __restrict__ offsets, int* __restrict__ tile_to_slot,
+                               int assignments, int tile_rows) {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= assignments)
+        return;
+    const int dst = offsets[ids[a]] * tile_rows + within[a];
+    tile_to_slot[dst] = a;
+}
+
 __global__ void permute(const B* x, B* packed, const int* ids, int* within, const int* offsets,
                         int top, int hidden, int tile_rows) {
     int n = blockIdx.x;
@@ -915,7 +1350,32 @@ __global__ void expert_pointers(void** table, int tiles, const int* offsets, int
     table[4 * tiles + t] = activated + row * mid;
     table[5 * tiles + t] = packed + row * hidden;
 }
-__global__ void swiglu(const B* in, B* out, int rows, int mid, int stride, int offset) {
+__global__ void swiglu(const B* __restrict__ in, B* __restrict__ out, int rows, int mid,
+                       int stride, int offset) {
+    if ((mid & 7) == 0 && (stride & 7) == 0 && (offset & 7) == 0) {
+        const int vec_mid = mid >> 3;
+        const int iv = blockIdx.x * blockDim.x + threadIdx.x;
+        if (iv >= rows * vec_mid)
+            return;
+        const int row = iv / vec_mid, col = (iv % vec_mid) << 3;
+        const B* p = in + size_t(row) * stride + offset + col;
+        const uint4 gv = *reinterpret_cast<const uint4*>(p);
+        const uint4 uv = *reinterpret_cast<const uint4*>(p + mid);
+        const __nv_bfloat162* gp = reinterpret_cast<const __nv_bfloat162*>(&gv);
+        const __nv_bfloat162* up = reinterpret_cast<const __nv_bfloat162*>(&uv);
+        uint4 ov;
+        __nv_bfloat162* op = reinterpret_cast<__nv_bfloat162*>(&ov);
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const float2 gf = __bfloat1622float2(gp[k]);
+            const float2 uf = __bfloat1622float2(up[k]);
+            op[k] = __floats2bfloat162_rn(rounded(silu(gf.x)) * uf.x,
+                                          rounded(silu(gf.y)) * uf.y);
+        }
+        reinterpret_cast<uint4*>(out)[iv] = ov;
+        return;
+    }
+
     int ix = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (ix >= rows * mid)
@@ -924,6 +1384,169 @@ __global__ void swiglu(const B* in, B* out, int rows, int mid, int stride, int o
     const B* p = in + size_t(ix / mid) * stride + offset + ix % mid;
     out[ix] = bf(rounded(silu(f(p[0]))) * f(p[mid]));
 }
+
+// Token-centric vectorized combine over slot-ordered routed outputs `[n, top, hidden]`.
+// Grid: `n` blocks (1 block = 1 token), Block: 256 threads. When `FusedNorm` is true, also
+// computes the next layer's RMSNorm directly from the updated hidden state in registers.
+template <bool FusedNorm = false>
+__global__ void combine_vec(B* __restrict__ x, const B* __restrict__ routed_out,
+                            const B* __restrict__ weights, const B* __restrict__ shared,
+                            const B* __restrict__ proj, int pitch, int scalar, int top, int hidden,
+                            const float* __restrict__ norm_w = nullptr,
+                            B* __restrict__ normed_out = nullptr, float eps = 0.0f) {
+    const int row = blockIdx.x, tid = threadIdx.x;
+    __shared__ float s_w[32];
+    __shared__ float s_gate;
+
+    if (tid < top && tid < 32)
+        s_w[tid] = f(weights[size_t(row) * top + tid]);
+    if (tid == 0)
+        s_gate = rounded(sigmoid(f(proj[size_t(row) * pitch + scalar])));
+    __syncthreads();
+
+    const float gate = s_gate;
+    const B* rbase = routed_out + size_t(row) * top * hidden;
+    const B* sbase = shared + size_t(row) * hidden;
+    B* xbase = x + size_t(row) * hidden;
+
+    if ((hidden & 7) == 0) {
+        const int vecs = hidden >> 3;
+        const uint4* s4 = reinterpret_cast<const uint4*>(sbase);
+        uint4* x4 = reinterpret_cast<uint4*>(xbase);
+
+        auto combine_chunk = [&](int v) -> uint4 {
+            float acc[8] = {};
+            for (int j = 0; j < top; ++j) {
+                const float wj = j < 32 ? s_w[j] : f(weights[size_t(row) * top + j]);
+                const uint4 rv = reinterpret_cast<const uint4*>(rbase + size_t(j) * hidden)[v];
+                const __nv_bfloat162* rp = reinterpret_cast<const __nv_bfloat162*>(&rv);
+#pragma unroll
+                for (int k = 0; k < 4; ++k) {
+                    const float2 rf = __bfloat1622float2(rp[k]);
+                    acc[2 * k] += rounded(wj * rf.x);
+                    acc[2 * k + 1] += rounded(wj * rf.y);
+                }
+            }
+            const uint4 sv = s4[v];
+            const uint4 xv = x4[v];
+            const __nv_bfloat162* sp = reinterpret_cast<const __nv_bfloat162*>(&sv);
+            const __nv_bfloat162* xp = reinterpret_cast<const __nv_bfloat162*>(&xv);
+            uint4 ov;
+            __nv_bfloat162* op = reinterpret_cast<__nv_bfloat162*>(&ov);
+#pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                const float2 sf = __bfloat1622float2(sp[k]);
+                const float2 xf = __bfloat1622float2(xp[k]);
+                const float m0 = rounded(rounded(acc[2 * k]) + rounded(gate * sf.x));
+                const float m1 = rounded(rounded(acc[2 * k + 1]) + rounded(gate * sf.y));
+                op[k] = __floats2bfloat162_rn(xf.x + m0, xf.y + m1);
+            }
+            return ov;
+        };
+
+        if constexpr (!FusedNorm) {
+            for (int v = tid; v < vecs; v += blockDim.x)
+                x4[v] = combine_chunk(v);
+            return;
+        } else {
+            const float4* w4 = reinterpret_cast<const float4*>(norm_w);
+            uint4* n4 = reinterpret_cast<uint4*>(normed_out + size_t(row) * hidden);
+            float sum = 0.0f;
+            if (vecs <= blockDim.x) {
+                uint4 ov{};
+                if (tid < vecs) {
+                    ov = combine_chunk(tid);
+                    x4[tid] = ov;
+                    const __nv_bfloat162* op = reinterpret_cast<const __nv_bfloat162*>(&ov);
+#pragma unroll
+                    for (int k = 0; k < 4; ++k) {
+                        const float2 xf = __bfloat1622float2(op[k]);
+                        sum += xf.x * xf.x + xf.y * xf.y;
+                    }
+                }
+                const float scale = rsqrtf(block_sum(sum) / hidden + eps);
+                if (tid < vecs) {
+                    const __nv_bfloat162* op = reinterpret_cast<const __nv_bfloat162*>(&ov);
+                    const float4 wa = w4[2 * tid];
+                    const float4 wb = w4[2 * tid + 1];
+                    const float2 v0 = __bfloat1622float2(op[0]);
+                    const float2 v1 = __bfloat1622float2(op[1]);
+                    const float2 v2 = __bfloat1622float2(op[2]);
+                    const float2 v3 = __bfloat1622float2(op[3]);
+                    uint4 nv;
+                    __nv_bfloat162* np = reinterpret_cast<__nv_bfloat162*>(&nv);
+                    np[0] = __floats2bfloat162_rn(v0.x * scale * (1.0f + wa.x),
+                                                  v0.y * scale * (1.0f + wa.y));
+                    np[1] = __floats2bfloat162_rn(v1.x * scale * (1.0f + wa.z),
+                                                  v1.y * scale * (1.0f + wa.w));
+                    np[2] = __floats2bfloat162_rn(v2.x * scale * (1.0f + wb.x),
+                                                  v2.y * scale * (1.0f + wb.y));
+                    np[3] = __floats2bfloat162_rn(v3.x * scale * (1.0f + wb.z),
+                                                  v3.y * scale * (1.0f + wb.w));
+                    n4[tid] = nv;
+                }
+                return;
+            }
+            for (int v = tid; v < vecs; v += blockDim.x) {
+                const uint4 ov = combine_chunk(v);
+                x4[v] = ov;
+                const __nv_bfloat162* op = reinterpret_cast<const __nv_bfloat162*>(&ov);
+#pragma unroll
+                for (int k = 0; k < 4; ++k) {
+                    const float2 xf = __bfloat1622float2(op[k]);
+                    sum += xf.x * xf.x + xf.y * xf.y;
+                }
+            }
+            const float scale = rsqrtf(block_sum(sum) / hidden + eps);
+            for (int v = tid; v < vecs; v += blockDim.x) {
+                const uint4 ov = x4[v];
+                const __nv_bfloat162* op = reinterpret_cast<const __nv_bfloat162*>(&ov);
+                const float4 wa = w4[2 * v];
+                const float4 wb = w4[2 * v + 1];
+                const float2 v0 = __bfloat1622float2(op[0]);
+                const float2 v1 = __bfloat1622float2(op[1]);
+                const float2 v2 = __bfloat1622float2(op[2]);
+                const float2 v3 = __bfloat1622float2(op[3]);
+                uint4 nv;
+                __nv_bfloat162* np = reinterpret_cast<__nv_bfloat162*>(&nv);
+                np[0] = __floats2bfloat162_rn(v0.x * scale * (1.0f + wa.x),
+                                              v0.y * scale * (1.0f + wa.y));
+                np[1] = __floats2bfloat162_rn(v1.x * scale * (1.0f + wa.z),
+                                              v1.y * scale * (1.0f + wa.w));
+                np[2] = __floats2bfloat162_rn(v2.x * scale * (1.0f + wb.x),
+                                              v2.y * scale * (1.0f + wb.y));
+                np[3] = __floats2bfloat162_rn(v3.x * scale * (1.0f + wb.z),
+                                              v3.y * scale * (1.0f + wb.w));
+                n4[v] = nv;
+            }
+            return;
+        }
+    }
+
+    // Scalar fallback for hidden not divisible by 8.
+    float sum = 0.0f;
+    for (int col = tid; col < hidden; col += blockDim.x) {
+        float routed = 0.0f;
+        for (int j = 0; j < top; ++j) {
+            const float wj = j < 32 ? s_w[j] : f(weights[size_t(row) * top + j]);
+            routed += rounded(wj * f(rbase[size_t(j) * hidden + col]));
+        }
+        const float mlp = rounded(rounded(routed) + rounded(gate * f(sbase[col])));
+        const B val = bf(f(xbase[col]) + mlp);
+        xbase[col] = val;
+        if constexpr (FusedNorm) {
+            const float a = f(val);
+            sum += a * a;
+        }
+    }
+    if constexpr (FusedNorm) {
+        const float scale = rsqrtf(block_sum(sum) / hidden + eps);
+        B* nbase = normed_out + size_t(row) * hidden;
+        for (int col = tid; col < hidden; col += blockDim.x)
+            nbase[col] = bf(f(xbase[col]) * scale * (1.0f + norm_w[col]));
+    }
+}
+
 __global__ void combine(B* x, const B* packed, const int* order, const B* weights, const B* shared,
                         const B* proj, int pitch, int scalar, int top, int hidden, int n) {
     int ix = blockIdx.x * blockDim.x + threadIdx.x;
