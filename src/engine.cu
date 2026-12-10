@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -388,8 +389,9 @@ struct Engine::Impl {
     Device<int> page_table, counts, expert_counts, offsets, expert, order, tile_to_slot, sampled;
     Device<B> x, normed, proj, work, context, branch, packed, gateup, activated, shared_act,
         route_weights, logits;
-    Device<float> delta_qk;
+    Device<float> delta_qk, rope_inv_freq;
     Device<float2> gates;
+    bool use_bf16_qk = false;
     int delta_capacity = 0;
     delta_chunk::Plan delta_plan;
     Device<delta_chunk::Run> delta_runs;
@@ -593,6 +595,16 @@ struct Engine::Impl {
         order.allocate(r * c.top);
         route_weights.allocate(r * c.top);
         delta_qk.allocate(r * 2 * c.kwidth());
+        use_bf16_qk = !recurrent_delta && c.dk == 128 && c.dv == 128 && c.channels() % 4 == 0 &&
+                      (c.channels() + c.vwidth() + 2 * c.value_heads) % 4 == 0;
+        if (c.rotary_dim > 0) {
+            const int half = c.rotary_dim / 2;
+            std::vector<float> inv_freq(half);
+            for (int j = 0; j < half; ++j)
+                inv_freq[j] = float(std::pow(double(c.theta), -2.0 * j / c.rotary_dim));
+            rope_inv_freq.allocate(half);
+            rope_inv_freq.upload(inv_freq.data(), half);
+        }
         gates.allocate(r * c.value_heads);
         packed.allocate(r * c.top * c.hidden);
         size_t gateup_elements = packed_rows * 2 * c.intermediate;
@@ -750,35 +762,56 @@ struct Engine::Impl {
                     c.conv, l.conv_journal.p, draft_depth, conv_tile_device.p);
             }
         }
-        if (c.dk == 128 && c.channels() % 4 == 0 && pitch % 4 == 0) {
-            delta_inputs_128<<<dim3(n, ceildiv(c.key_heads, 8)), 256, 0, stream>>>(
-                work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads,
-                c.value_heads, c.vwidth(), c.channels(), pitch);
-        } else {
-            delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(
-                work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads,
-                c.value_heads, c.dk, c.vwidth(), c.channels(), pitch);
-        }
         const Segment* recurrent = segments.p;
-        if (!delta_plan.runs.empty()) {
-            delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, gateup.p, delta_qk.p,
-                                 work.p, gates.p, cache.state.p, context.p, c.key_heads,
-                                 c.value_heads, c.dk, c.dv, stream);
-            recurrent = delta_recurrent.p;
-            ns = delta_plan.recurrent.size();
-        }
-        if (ns) {
-            dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
-            if (c.dk <= 128)
-                delta_scan<4, verify><<<grid, 128, 0, stream>>>(
-                    delta_qk.p, work.p, gates.p, cache.state.p, context.p, recurrent, c.key_heads,
+        if (use_bf16_qk) {
+            B* qk_bf16 = reinterpret_cast<B*>(delta_qk.p);
+            delta_inputs_128<B><<<dim3(n, ceildiv(c.key_heads, 8)), 256, 0, stream>>>(
+                work.p, proj.p, l.alog.p, l.bias.p, qk_bf16, gates.p, c.key_heads, c.value_heads,
+                c.vwidth(), c.channels(), pitch);
+            if (!delta_plan.runs.empty()) {
+                delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, gateup.p, qk_bf16,
+                                     work.p, gates.p, cache.state.p, context.p, c.key_heads,
+                                     c.value_heads, c.dk, c.dv, stream);
+                recurrent = delta_recurrent.p;
+                ns = delta_plan.recurrent.size();
+            }
+            if (ns) {
+                dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
+                delta_scan<4, verify, B><<<grid, 128, 0, stream>>>(
+                    qk_bf16, work.p, gates.p, cache.state.p, context.p, recurrent, c.key_heads,
                     c.value_heads, c.dk, c.dv, c.channels(), l.state_changes.p, l.state_factors.p,
                     draft_depth);
-            else
-                delta_scan<8, verify><<<grid, 128, 0, stream>>>(
-                    delta_qk.p, work.p, gates.p, cache.state.p, context.p, recurrent, c.key_heads,
-                    c.value_heads, c.dk, c.dv, c.channels(), l.state_changes.p, l.state_factors.p,
-                    draft_depth);
+            }
+        } else {
+            if (c.dk == 128 && c.channels() % 4 == 0 && pitch % 4 == 0) {
+                delta_inputs_128<float><<<dim3(n, ceildiv(c.key_heads, 8)), 256, 0, stream>>>(
+                    work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads,
+                    c.value_heads, c.vwidth(), c.channels(), pitch);
+            } else {
+                delta_inputs<<<dim3(n, c.key_heads), 256, 0, stream>>>(
+                    work.p, proj.p, l.alog.p, l.bias.p, delta_qk.p, gates.p, c.key_heads,
+                    c.value_heads, c.dk, c.vwidth(), c.channels(), pitch);
+            }
+            if (!delta_plan.runs.empty()) {
+                delta_chunk::forward(delta_plan, delta_runs.p, delta_starts.p, gateup.p, delta_qk.p,
+                                     work.p, gates.p, cache.state.p, context.p, c.key_heads,
+                                     c.value_heads, c.dk, c.dv, stream);
+                recurrent = delta_recurrent.p;
+                ns = delta_plan.recurrent.size();
+            }
+            if (ns) {
+                dim3 grid(ceildiv(c.dv, 4), c.value_heads, ns);
+                if (c.dk <= 128)
+                    delta_scan<4, verify, float><<<grid, 128, 0, stream>>>(
+                        delta_qk.p, work.p, gates.p, cache.state.p, context.p, recurrent,
+                        c.key_heads, c.value_heads, c.dk, c.dv, c.channels(), l.state_changes.p,
+                        l.state_factors.p, draft_depth);
+                else
+                    delta_scan<8, verify, float><<<grid, 128, 0, stream>>>(
+                        delta_qk.p, work.p, gates.p, cache.state.p, context.p, recurrent,
+                        c.key_heads, c.value_heads, c.dk, c.dv, c.channels(), l.state_changes.p,
+                        l.state_factors.p, draft_depth);
+            }
         }
 
         if (c.dv == 128 && c.channels() % 4 == 0 && pitch % 4 == 0) {
@@ -962,9 +995,17 @@ struct Engine::Impl {
     void full_attention(Layer& l, B* kv, int n) {
         const int group = c.heads / c.kv_heads;
         blas.linear(normed.p, l.input_proj.p, proj.p, n, c.hidden, 2 * (c.qwidth() + c.kvwidth()));
-        prepare_attention<<<dim3(n, c.heads + c.kv_heads), 256, 0, stream>>>(
-            proj.p, rows.p, page_table.p, l.q_norm.p, l.k_norm.p, work.p, kv, c.heads, c.kv_heads,
-            c.head_dim, c.rotary_dim, c.theta, c.eps, page_stride);
+        const int half_rot = c.rotary_dim >> 1;
+        if (c.head_dim == 256 && c.rotary_dim > 0 && c.rotary_dim <= 256 &&
+            (c.rotary_dim & 15) == 0 && (half_rot & (half_rot - 1)) == 0) {
+            prepare_attention_256<<<dim3(n, ceildiv(c.heads + c.kv_heads, 8)), 256, 0, stream>>>(
+                proj.p, rows.p, page_table.p, l.q_norm.p, l.k_norm.p, rope_inv_freq.p, work.p, kv,
+                c.heads, c.kv_heads, c.rotary_dim, c.eps, page_stride);
+        } else {
+            prepare_attention<<<dim3(n, c.heads + c.kv_heads), 256, 0, stream>>>(
+                proj.p, rows.p, page_table.p, l.q_norm.p, l.k_norm.p, work.p, kv, c.heads,
+                c.kv_heads, c.head_dim, c.rotary_dim, c.theta, c.eps, page_stride);
+        }
 
         if (flash) {
             for (FlashCall* call : {&flash_single, &flash_runs})
@@ -973,8 +1014,13 @@ struct Engine::Impl {
                     flash_attention(*call, stream);
                 }
 
-            gate_attention<<<dim3(n, c.heads), c.head_dim, 0, stream>>>(context.p, proj.p, c.heads,
-                                                             c.kv_heads);
+            if ((c.head_dim & 7) == 0) {
+                gate_attention_vec<<<dim3(n, ceildiv(c.heads, 8)), 256, 0, stream>>>(
+                    context.p, proj.p, c.heads, c.kv_heads, c.head_dim);
+            } else {
+                gate_attention<<<dim3(n, c.heads), c.head_dim, 0, stream>>>(
+                    context.p, proj.p, c.heads, c.kv_heads);
+            }
             blas.linear(context.p, l.output_proj.p, branch.p, n, c.qwidth(), c.hidden);
             return;
         }

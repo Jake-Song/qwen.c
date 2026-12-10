@@ -134,6 +134,17 @@ __device__ inline void copy_bf16_64x128(const __nv_bfloat16* src, int stride, __
         copy16(hi + swz(r, ch), src + size_t(r) * stride + 64 + ch * 8);
     }
 }
+// Copy [64][128] Q/K tile into two swizzled [64][64] BF16 SMEM tiles.
+// BF16 Q/K uses 16B cp.async directly (caller commits/waits); FP32 converts via float4 loads.
+template <class QK>
+__device__ inline void copy_qk_64x128(const QK* src, int stride, __nv_bfloat16* lo,
+                                      __nv_bfloat16* hi, int tid) {
+    if constexpr (std::is_same_v<QK, __nv_bfloat16>) {
+        copy_bf16_64x128(src, stride, lo, hi, tid);
+    } else {
+        load_fp32_64x128(src, stride, lo, hi, tid);
+    }
+}
 // Async-copy [64][64] BF16 tile (row stride `stride`) into one swizzled [64][64] SMEM tile.
 __device__ inline void copy_bf16_64x64(const __nv_bfloat16* src, int stride, __nv_bfloat16* dst,
                                        int tid) {
@@ -204,9 +215,11 @@ __device__ inline void mma_16x32_nt(float (&acc)[4][4], const __nv_bfloat16* a_s
 
 // Stage 1 (parallel across all chunks and value heads, dk=128, dv=128):
 // K@K^T (PTX mma) -> FP32 division-free triangular inverse -> W = T@(p*K), U = T@V (PTX mma).
+template <class QK>
 __global__ void __launch_bounds__(256)
-    fla_prepare_wu_128(const float* qk, const __nv_bfloat16* values, const float2* gates,
-                       const int* starts, FlaChunk* chunks, int kh, int vh) {
+    fla_prepare_wu_128(const QK* __restrict__ qk, const __nv_bfloat16* __restrict__ values,
+                       const float2* __restrict__ gates, const int* __restrict__ starts,
+                       FlaChunk* __restrict__ chunks, int kh, int vh) {
     constexpr int f_ld = width + 4;
     extern __shared__ __align__(128) unsigned char smem[];
     auto* k_lo = reinterpret_cast<__nv_bfloat16*>(smem);               // 8 KB
@@ -220,7 +233,7 @@ __global__ void __launch_bounds__(256)
     const int first = starts[blockIdx.x], h = blockIdx.y;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int kw = kh * 128, stride = 2 * kw, channels = stride + vh * 128;
-    const float* k_base = qk + size_t(first) * stride + kw + (h / (vh / kh)) * 128;
+    const QK* k_base = qk + size_t(first) * stride + kw + (h / (vh / kh)) * 128;
     FlaChunk& out = chunks[size_t(blockIdx.x) * vh + h];
 
     if (tid < width) {
@@ -229,8 +242,12 @@ __global__ void __launch_bounds__(256)
         beta[tid] = g.y;
     }
 
-    // 1) Load K[64][128] once (float4 coalesced) into swizzled k_lo + k_hi.
-    ptx::load_fp32_64x128(k_base, stride, k_lo, k_hi, tid);
+    // 1) Load K[64][128] once (BF16 cp.async or FP32 float4) into swizzled k_lo + k_hi.
+    ptx::copy_qk_64x128(k_base, stride, k_lo, k_hi, tid);
+    if constexpr (std::is_same_v<QK, __nv_bfloat16>) {
+        ptx::commit();
+        ptx::wait<0>();
+    }
     __syncthreads();
 
     // 2) Lower-triangular K @ K^T (10 16x16 tiles across 8 warps).
@@ -279,20 +296,26 @@ __global__ void __launch_bounds__(256)
         out.suffix[tid] = suffix[tid];
     }
 
-    // 4) Block-doubling FP32 inversion of unit lower-triangular L.
-    for (int half = 1; half < width; half *= 2) {
-        for (int p = tid; p < width / 2 * half; p += 256) {
-            const int base = p / (half * half) * (2 * half);
-            const int i = base + half + p / half % half, j = base + p % half;
+    // 4) Block-doubling FP32 inversion of unit lower-triangular L (bit-shift indexed, 0 div/mod).
+#pragma unroll
+    for (int s = 0; s < 6; ++s) {
+        const int half = 1 << s;
+        const int mask = half - 1;
+        const int total = (width >> 1) << s;
+        for (int p = tid; p < total; p += 256) {
+            const int base = (p >> (2 * s)) << (s + 1);
+            const int i = base + half + ((p >> s) & mask);
+            const int j = base + (p & mask);
             float sum = 0.0f;
             for (int l = j; l < base + half; ++l)
                 sum = fmaf(lower[i][l], lower[l][j], sum);
             tmp_fp32[i][j] = sum;
         }
         __syncthreads();
-        for (int p = tid; p < width / 2 * half; p += 256) {
-            const int base = p / (half * half) * (2 * half);
-            const int i = base + half + p / half % half, j = base + p % half;
+        for (int p = tid; p < total; p += 256) {
+            const int base = (p >> (2 * s)) << (s + 1);
+            const int i = base + half + ((p >> s) & mask);
+            const int j = base + (p & mask);
             float sum = 0.0f;
             for (int l = base + half; l <= i; ++l)
                 sum = fmaf(lower[i][l], tmp_fp32[l][j], sum);
@@ -363,30 +386,47 @@ __global__ void __launch_bounds__(256)
 
 // Stage 2 (sequential across chunks per request/head, V_TILE=64 -> 64 blocks = 1 wave on A100):
 // Keeps FP32 state S[64][128] 100% in registers (32 FP32 regs/thread across 256 threads).
-// Per chunk: ONLY 2 GEMMs (Delta = U - W@S^T, S = decay*S + (s*Delta)^T@K) + save H_c (BF16).
+// Double-buffers W and K in separate SMEM tiles so K[chunk] overlaps GEMM 1 and W[chunk+1]
+// overlaps GEMM 2 via cp.async.
+constexpr int fla_chunk_h_smem =
+    7 * width * ptx::bk * int(sizeof(__nv_bfloat16)) + width * int(sizeof(float));
+
+template <class QK>
 __global__ void __launch_bounds__(256)
-    fla_chunk_h_128(const float* qk, float* state, const Run* runs, const int* starts,
-                    FlaChunk* chunks, int kh, int vh) {
-    // 40.5 KB total SMEM (< 48 KB default limit, zero S_fp32 in SMEM!).
-    __shared__ __align__(128) __nv_bfloat16 s_lo[width * ptx::bk]; // 8 KB: S[64][0..63]
-    __shared__ __align__(128) __nv_bfloat16 s_hi[width * ptx::bk]; // 8 KB: S[64][64..127]
-    __shared__ __align__(128) __nv_bfloat16 a_lo[width * ptx::bk]; // 8 KB: W or K [64][0..63]
-    __shared__ __align__(128) __nv_bfloat16 a_hi[width * ptx::bk]; // 8 KB: W or K [64][64..127]
-    __shared__ __align__(128) __nv_bfloat16 d_smem[width * ptx::bk]; // 8 KB: (s*Delta)[64][64]
-    __shared__ float suffix[width];
+    fla_chunk_h_128(const QK* __restrict__ qk, float* __restrict__ state,
+                    const Run* __restrict__ runs, const int* __restrict__ starts,
+                    FlaChunk* __restrict__ chunks, int kh, int vh) {
+    extern __shared__ __align__(128) unsigned char smem[];
+    auto* s_lo = reinterpret_cast<__nv_bfloat16*>(smem); // 8 KB: S[64][0..63]
+    auto* s_hi = s_lo + width * ptx::bk;                 // 8 KB: S[64][64..127]
+    auto* w_lo = s_hi + width * ptx::bk;                 // 8 KB: W[64][0..63]
+    auto* w_hi = w_lo + width * ptx::bk;                 // 8 KB: W[64][64..127]
+    auto* k_lo = w_hi + width * ptx::bk;                 // 8 KB: K[64][0..63]
+    auto* k_hi = k_lo + width * ptx::bk;                 // 8 KB: K[64][64..127]
+    auto* d_smem = k_hi + width * ptx::bk;               // 8 KB: (s*Delta)[64][64]
+    auto* suffix = reinterpret_cast<float*>(d_smem + width * ptx::bk); // 256 B
 
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int g = lane >> 2, c2 = 2 * (lane & 3);
     const int v0 = blockIdx.x * 64, h = blockIdx.y;
     const Run run = runs[blockIdx.z];
+    if (run.count <= 0)
+        return;
+
     float* cache = state + ((size_t(run.slot) * vh + h) * 128 + v0) * 128;
     const int kw = kh * 128, stride = 2 * kw;
+    const int kh_idx = h / (vh / kh);
+    const int end_chunk = run.first_chunk + run.count;
+
+    // Prefetch chunk 0's W while loading initial FP32 state S into registers.
+    ptx::copy_bf16_64x128(chunks[size_t(run.first_chunk) * vh + h].w, 128, w_lo, w_hi, tid);
+    ptx::commit();
 
     // 8 warps arranged 4(v) x 2(k): each warp owns 16(v) x 64(k) = 8 m16n8 tiles = 32 FP32 regs.
     const int wv = (warp >> 1) * 16;
     const int wk = (warp & 1) * 64;
     __nv_bfloat16* s_tile = (warp & 1) ? s_hi : s_lo;
-    __nv_bfloat16* k_tile = (warp & 1) ? a_hi : a_lo;
+    __nv_bfloat16* k_tile = (warp & 1) ? k_hi : k_lo;
 
     float s_reg[8][4];
     if (run.position) {
@@ -411,13 +451,13 @@ __global__ void __launch_bounds__(256)
     const int wv2 = (warp & 1) * 32;
     const int m = lane >> 3, lb = lane & 7;
 
-    for (int chunk = run.first_chunk; chunk < run.first_chunk + run.count; ++chunk) {
+    for (int chunk = run.first_chunk; chunk < end_chunk; ++chunk) {
         const int first = starts[chunk];
-        const float* k_base = qk + size_t(first) * stride + kw + (h / (vh / kh)) * 128;
+        const QK* k_base = qk + size_t(first) * stride + kw + kh_idx * 128;
         FlaChunk& ch = chunks[size_t(chunk) * vh + h];
 
-        // 1) Async-load W[64][128] while snapshotting s_reg -> s_lo/s_hi (SMEM) + H_c (global).
-        ptx::copy_bf16_64x128(ch.w, 128, a_lo, a_hi, tid);
+        // 1) Issue K[chunk] async copy into k_lo/k_hi while snapshotting s_reg -> s_lo/s_hi + H_c.
+        ptx::copy_qk_64x128(k_base, stride, k_lo, k_hi, tid);
         ptx::commit();
         if (tid < width)
             suffix[tid] = ch.suffix[tid];
@@ -433,13 +473,14 @@ __global__ void __launch_bounds__(256)
             *reinterpret_cast<__nv_bfloat162*>(ch.h + (v0 + wv + g) * 128 + wk + c_local) = p0;
             *reinterpret_cast<__nv_bfloat162*>(ch.h + (v0 + wv + g + 8) * 128 + wk + c_local) = p1;
         }
-        ptx::wait<0>();
+        // Wait for W[chunk] while K[chunk] stays in flight during GEMM 1.
+        ptx::wait<1>();
         __syncthreads();
 
         // 2) GEMM 1: acc = W @ S^T ([64, 128] @ [128, 64]).
         float acc[4][4] = {};
-        ptx::mma_16x32_nt(acc, a_lo, s_lo, wt, wv2, lane);
-        ptx::mma_16x32_nt(acc, a_hi, s_hi, wt, wv2, lane);
+        ptx::mma_16x32_nt(acc, w_lo, s_lo, wt, wv2, lane);
+        ptx::mma_16x32_nt(acc, w_hi, s_hi, wt, wv2, lane);
 
         // Compute Delta = U - acc, overwrite ch.u in-place, and stage s*Delta in d_smem.
         const float suf0 = suffix[wt + g], suf1 = suffix[wt + g + 8];
@@ -459,11 +500,14 @@ __global__ void __launch_bounds__(256)
             *reinterpret_cast<__nv_bfloat162*>(d_smem + ptx::swz_elem(wt + g + 8, c_local)) =
                 __floats2bfloat162_rn(d10 * suf1, d11 * suf1);
         }
+        // Wait for K[chunk] arrival and finish all GEMM 1 reads of w_lo/w_hi before prefetching W[chunk+1].
+        ptx::wait<0>();
         __syncthreads();
 
-        // 3) Load K[64][128] (float4 coalesced) into a_lo + a_hi.
-        ptx::load_fp32_64x128(k_base, stride, a_lo, a_hi, tid);
-        __syncthreads();
+        // 3) Prefetch W[chunk+1] into w_lo/w_hi to overlap with GEMM 2.
+        if (chunk + 1 < end_chunk)
+            ptx::copy_bf16_64x128(chunks[size_t(chunk + 1) * vh + h].w, 128, w_lo, w_hi, tid);
+        ptx::commit();
 
         // 4) GEMM 2: s_reg = decay * s_reg + (s*Delta)^T @ K directly in registers!
 #pragma unroll
@@ -489,6 +533,7 @@ __global__ void __launch_bounds__(256)
         __syncthreads();
     }
 
+    ptx::wait<0>();
     // Write final FP32 state S from registers back to global cache.
 #pragma unroll
     for (int f = 0; f < 8; ++f) {
@@ -502,9 +547,11 @@ __global__ void __launch_bounds__(256)
 
 // Stage 3 (parallel across all chunks and value heads, dk=128, dv=128):
 // R = lower(D * (Q@K^T)), then fused Y = diag(prefix)*(Q@H_c^T) + R@Delta in registers.
+template <class QK>
 __global__ void __launch_bounds__(256)
-    fla_chunk_o_128(const float* qk, const float2* gates, const int* starts,
-                    const FlaChunk* chunks, __nv_bfloat16* out, int kh, int vh) {
+    fla_chunk_o_128(const QK* __restrict__ qk, const float2* __restrict__ gates,
+                    const int* __restrict__ starts, const FlaChunk* __restrict__ chunks,
+                    __nv_bfloat16* __restrict__ out, int kh, int vh) {
     // 40.5 KB total SMEM (< 48 KB).
     __shared__ __align__(128) __nv_bfloat16 q_lo[width * ptx::bk]; // 8 KB: Q[64][0..63]
     __shared__ __align__(128) __nv_bfloat16 q_hi[width * ptx::bk]; // 8 KB: Q[64][64..127]
@@ -520,8 +567,8 @@ __global__ void __launch_bounds__(256)
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int g = lane >> 2, c2 = 2 * (lane & 3);
     const int kw = kh * 128, stride = 2 * kw;
-    const float* q_base = qk + size_t(first) * stride + (h / (vh / kh)) * 128;
-    const float* k_base = q_base + kw;
+    const QK* q_base = qk + size_t(first) * stride + (h / (vh / kh)) * 128;
+    const QK* k_base = q_base + kw;
     const FlaChunk& ch = chunks[size_t(blockIdx.x) * vh + h];
 
     if (tid < width) {
@@ -530,8 +577,12 @@ __global__ void __launch_bounds__(256)
     }
 
     // 1) Load Q[64][128] into q_lo+q_hi and K[64][128] into b_lo+b_hi.
-    ptx::load_fp32_64x128(q_base, stride, q_lo, q_hi, tid);
-    ptx::load_fp32_64x128(k_base, stride, b_lo, b_hi, tid);
+    ptx::copy_qk_64x128(q_base, stride, q_lo, q_hi, tid);
+    ptx::copy_qk_64x128(k_base, stride, b_lo, b_hi, tid);
+    if constexpr (std::is_same_v<QK, __nv_bfloat16>) {
+        ptx::commit();
+        ptx::wait<0>();
+    }
     __syncthreads();
 
     // 2) Lower-triangular Q @ K^T (10 16x16 tiles across 8 warps).
@@ -771,22 +822,47 @@ constexpr int fla_prepare_smem =
 
 inline void configure(int dk, int dv) {
     if (use_fla_128(dk, dv)) {
-        cudaFuncSetAttribute(fla_prepare_wu_128, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                             fla_prepare_smem);
+        cudaFuncSetAttribute(fla_prepare_wu_128<__nv_bfloat16>,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize, fla_prepare_smem);
+        cudaFuncSetAttribute(fla_prepare_wu_128<float>,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize, fla_prepare_smem);
+        cudaFuncSetAttribute(fla_chunk_h_128<__nv_bfloat16>,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize, fla_chunk_h_smem);
+        cudaFuncSetAttribute(fla_chunk_h_128<float>,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize, fla_chunk_h_smem);
     }
+}
+
+template <class QK>
+inline void forward_fla_128(const Plan& plan, const Run* runs, const int* starts, void* workspace,
+                            const QK* qk, const __nv_bfloat16* values, const float2* gates,
+                            float* state, __nv_bfloat16* out, int kh, int vh,
+                            cudaStream_t stream = 0) {
+    auto* chunks = static_cast<FlaChunk*>(workspace);
+    fla_prepare_wu_128<QK><<<dim3(plan.starts.size(), vh), 256, fla_prepare_smem, stream>>>(
+        qk, values, gates, starts, chunks, kh, vh);
+    fla_chunk_h_128<QK><<<dim3(2, vh, plan.runs.size()), 256, fla_chunk_h_smem, stream>>>(
+        qk, state, runs, starts, chunks, kh, vh);
+    fla_chunk_o_128<QK><<<dim3(plan.starts.size(), vh), 256, 0, stream>>>(qk, gates, starts, chunks,
+                                                                          out, kh, vh);
+}
+
+inline void forward(const Plan& plan, const Run* runs, const int* starts, void* workspace,
+                    const __nv_bfloat16* qk, const __nv_bfloat16* values, const float2* gates,
+                    float* state, __nv_bfloat16* out, int kh, int vh, int dk, int dv,
+                    cudaStream_t stream = 0) {
+    (void)dk;
+    (void)dv;
+    forward_fla_128<__nv_bfloat16>(plan, runs, starts, workspace, qk, values, gates, state, out, kh,
+                                   vh, stream);
 }
 
 inline void forward(const Plan& plan, const Run* runs, const int* starts, void* workspace,
                     const float* qk, const __nv_bfloat16* values, const float2* gates, float* state,
                     __nv_bfloat16* out, int kh, int vh, int dk, int dv, cudaStream_t stream = 0) {
     if (use_fla_128(dk, dv)) {
-        auto* chunks = static_cast<FlaChunk*>(workspace);
-        fla_prepare_wu_128<<<dim3(plan.starts.size(), vh), 256, fla_prepare_smem, stream>>>(
-            qk, values, gates, starts, chunks, kh, vh);
-        fla_chunk_h_128<<<dim3(2, vh, plan.runs.size()), 256, 0, stream>>>(qk, state, runs, starts,
-                                                                           chunks, kh, vh);
-        fla_chunk_o_128<<<dim3(plan.starts.size(), vh), 256, 0, stream>>>(qk, gates, starts, chunks,
-                                                                          out, kh, vh);
+        forward_fla_128<float>(plan, runs, starts, workspace, qk, values, gates, state, out, kh, vh,
+                               stream);
         return;
     }
     auto* factors = static_cast<Factors*>(workspace);

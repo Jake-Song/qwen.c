@@ -41,12 +41,13 @@ static void compare(const char* name, const T* actual, const T* expected, size_t
 
 static void run(int dk, int dv, int kh, int vh) {
     constexpr int slots = 8;
+    const bool fla = delta_chunk::use_fla_128(dk, dv);
     size_t nstate = size_t(slots) * vh * dv * dk;
-    Buffer<float> state(nstate), reference(nstate);
+    Buffer<float> state(nstate), state_bf16(nstate), reference(nstate);
     std::mt19937 rng(626);
     std::uniform_real_distribution<float> noise(-1, 1);
     for (size_t i = 0; i < nstate; ++i)
-        state.p[i] = reference.p[i] = 0.15f * noise(rng);
+        state.p[i] = state_bf16.p[i] = reference.p[i] = 0.15f * noise(rng);
 
     int position[slots] = {7, 0, 0, 17, 0, 3, 0, 0};
     for (const auto& lengths : {std::vector<int>{1, 63, 64, 65, 129, 192, 137, 964},
@@ -64,19 +65,24 @@ static void run(int dk, int dv, int kh, int vh) {
         batch.rows.resize(n);
         int kw = kh * dk, vw = vh * dv, channels = 2 * kw + vw;
         Buffer<float> qk(size_t(n) * 2 * kw);
+        Buffer<kernels::B> qk_bf16(size_t(n) * 2 * kw);
         Buffer<float2> gates(size_t(n) * vh);
-        Buffer<kernels::B> values(size_t(n) * channels), got(size_t(n) * vw), want(size_t(n) * vw);
+        Buffer<kernels::B> values(size_t(n) * channels), got(size_t(n) * vw),
+            got_bf16(size_t(n) * vw), want(size_t(n) * vw);
         for (int r = 0; r < n; ++r) {
             for (int h = 0; h < 2 * kh; ++h) {
                 float* vector = qk.p + (size_t(r) * 2 * kh + h) * dk;
+                kernels::B* vector_bf16 = qk_bf16.p + (size_t(r) * 2 * kh + h) * dk;
                 float ss = 1e-6f;
                 for (int i = 0; i < dk; ++i) {
                     vector[i] = noise(rng);
                     ss += vector[i] * vector[i];
                 }
                 float scale = 1 / std::sqrt(ss * (h < kh ? dk : 1));
-                for (int i = 0; i < dk; ++i)
+                for (int i = 0; i < dk; ++i) {
                     vector[i] *= scale;
+                    vector_bf16[i] = __float2bfloat16_rn(vector[i]);
+                }
             }
             for (int h = 0; h < vh; ++h) {
                 float a = 0.98f + 0.02f * noise(rng), b = 0.5f + 0.5f * noise(rng);
@@ -128,13 +134,32 @@ static void run(int dk, int dv, int kh, int vh) {
         } else {
             recurrent(seg.p, slots, got.p, state.p);
         }
+        if (fla) {
+            auto recurrent_bf16 = [&](const Segment* s, int count, kernels::B* out, float* cache) {
+                if (!count)
+                    return;
+                dim3 grid((dv + 3) / 4, vh, count);
+                kernels::delta_scan<4, false, kernels::B><<<grid, 128>>>(
+                    qk_bf16.p, values.p, gates.p, cache, out, s, kh, vh, dk, dv, channels);
+            };
+            if (!plan.runs.empty()) {
+                delta_chunk::forward(plan, runs.p, starts.p, workspace.p, qk_bf16.p, values.p,
+                                     gates.p, state_bf16.p, got_bf16.p, kh, vh, dk, dv);
+                recurrent_bf16(small.p, plan.recurrent.size(), got_bf16.p, state_bf16.p);
+            } else {
+                recurrent_bf16(seg.p, slots, got_bf16.p, state_bf16.p);
+            }
+        }
         check(cudaGetLastError());
         check(cudaDeviceSynchronize());
         std::printf("dk=%d dv=%d kh=%d vh=%d rows=%d chunks=%zu", dk, dv, kh, vh, n,
                     plan.starts.size());
-        const bool fla = delta_chunk::use_fla_128(dk, dv);
         compare("output", got.p, want.p, size_t(n) * vw, fla ? 0.008 : 0.0005);
         compare("state", state.p, reference.p, nstate, fla ? 0.008 : 0.000003);
+        if (fla) {
+            compare("output_bf16", got_bf16.p, want.p, size_t(n) * vw, 0.01);
+            compare("state_bf16", state_bf16.p, reference.p, nstate, 0.01);
+        }
         std::puts("");
     }
 }

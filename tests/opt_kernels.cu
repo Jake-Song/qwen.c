@@ -278,10 +278,11 @@ static void test_delta_inputs_and_gated_norm() {
         auto hgnw = rand_f32(dv, 1900 + n, 0.5f);
 
         Buf<B> dval(hvalues.size()), dproj(hproj.size()), dctx_ref(hctx.size()),
-            dctx_opt(hctx.size());
+            dctx_opt(hctx.size()), dqk_bf16(size_t(n) * 2 * kw);
         Buf<float> dalog(vh), dbias(vh), dqk_ref(size_t(n) * 2 * kw), dqk_opt(size_t(n) * 2 * kw),
             dgnw(dv);
-        Buf<float2> dgates_ref(size_t(n) * vh), dgates_opt(size_t(n) * vh);
+        Buf<float2> dgates_ref(size_t(n) * vh), dgates_opt(size_t(n) * vh),
+            dgates_bf16(size_t(n) * vh);
         dval.upload(hvalues);
         dproj.upload(hproj);
         dalog.upload(halog);
@@ -292,24 +293,178 @@ static void test_delta_inputs_and_gated_norm() {
 
         delta_inputs<<<dim3(n, kh), 256>>>(dval.p, dproj.p, dalog.p, dbias.p, dqk_ref.p,
                                            dgates_ref.p, kh, vh, dk, vw, channels, pitch);
-        delta_inputs_128<<<dim3(n, (kh + 7) / 8), 256>>>(dval.p, dproj.p, dalog.p, dbias.p,
-                                                         dqk_opt.p, dgates_opt.p, kh, vh, vw,
-                                                         channels, pitch);
+        delta_inputs_128<float><<<dim3(n, (kh + 7) / 8), 256>>>(
+            dval.p, dproj.p, dalog.p, dbias.p, dqk_opt.p, dgates_opt.p, kh, vh, vw, channels,
+            pitch);
+        delta_inputs_128<B><<<dim3(n, (kh + 7) / 8), 256>>>(
+            dval.p, dproj.p, dalog.p, dbias.p, dqk_bf16.p, dgates_bf16.p, kh, vh, vw, channels,
+            pitch);
 
         gated_norm<<<dim3(n, vh), 256>>>(dctx_ref.p, dproj.p, dgnw.p, vh, dv, pitch, channels, eps);
         gated_norm_128<<<dim3(n, (vh + 7) / 8), 256>>>(dctx_opt.p, dproj.p, dgnw.p, vh, pitch,
                                                        channels, eps);
         check(cudaDeviceSynchronize());
 
-        assert_f32_close("delta_inputs_128.qk", dqk_opt.host(), dqk_ref.host(), 1e-6f);
-        auto gr = dgates_ref.host(), go = dgates_opt.host();
+        auto qk_ref_h = dqk_ref.host();
+        assert_f32_close("delta_inputs_128<float>.qk", dqk_opt.host(), qk_ref_h, 1e-6f);
+        std::vector<B> qk_ref_bf16(qk_ref_h.size());
+        for (size_t i = 0; i < qk_ref_h.size(); ++i)
+            qk_ref_bf16[i] = __float2bfloat16_rn(qk_ref_h[i]);
+        assert_bf16_close("delta_inputs_128<B>.qk", dqk_bf16.host(), qk_ref_bf16, 1e-3f);
+        auto gr = dgates_ref.host(), go = dgates_opt.host(), gb = dgates_bf16.host();
         for (size_t i = 0; i < gr.size(); ++i) {
-            if (gr[i].x != go[i].x || gr[i].y != go[i].y)
+            if (gr[i].x != go[i].x || gr[i].y != go[i].y || gr[i].x != gb[i].x ||
+                gr[i].y != gb[i].y)
                 throw std::runtime_error("delta_inputs_128.gates differed");
         }
         assert_bf16_close("gated_norm_128", dctx_opt.host(), dctx_ref.host(), 1e-3f);
     }
-    std::printf("delta_inputs_128 & gated_norm_128 checks passed\n");
+    std::printf("delta_inputs_128<float/B> & gated_norm_128 checks passed\n");
+}
+
+static void test_delta_scan_vec() {
+    const int kh = 4, vh = 8, dk = 128, dv = 128, slots = 2;
+    const int kw = kh * dk, vw = vh * dv, channels = 2 * kw + vw;
+    const int n = 10;
+    std::vector<Segment> hsegs = {{0, 4, 0, 5, -1, 0, 0}, {4, 6, 1, 0, -1, 0, 0}};
+    auto hstate = rand_f32(size_t(slots) * vh * dv * dk, 2000, 0.2f);
+    auto hqk = rand_f32(size_t(n) * 2 * kw, 2100, 0.08f);
+    std::vector<B> hqk_bf16(hqk.size());
+    for (size_t i = 0; i < hqk.size(); ++i)
+        hqk_bf16[i] = __float2bfloat16_rn(hqk[i]);
+    auto hval = rand_bf16(size_t(n) * channels, 2200, 0.5f);
+    std::vector<float2> hgates(size_t(n) * vh);
+    for (size_t i = 0; i < hgates.size(); ++i)
+        hgates[i] = make_float2(0.95f, 0.4f);
+
+    // CPU reference
+    std::vector<float> ref_state = hstate;
+    std::vector<B> ref_out(size_t(n) * vw);
+    for (const Segment& s : hsegs) {
+        if (s.position == 0)
+            std::fill(ref_state.begin() + size_t(s.slot) * vh * dv * dk,
+                      ref_state.begin() + size_t(s.slot + 1) * vh * dv * dk, 0.0f);
+        for (int t = s.first; t < s.first + s.length; ++t) {
+            for (int h = 0; h < vh; ++h) {
+                const int key_head = h / (vh / kh);
+                const float2 g = hgates[size_t(t) * vh + h];
+                const float* qp = hqk.data() + size_t(t) * 2 * kw + key_head * dk;
+                const float* kp = qp + kw;
+                for (int v = 0; v < dv; ++v) {
+                    float* col = ref_state.data() + ((size_t(s.slot) * vh + h) * dv + v) * dk;
+                    double pred = 0;
+                    for (int i = 0; i < dk; ++i) {
+                        col[i] *= g.x;
+                        pred += col[i] * kp[i];
+                    }
+                    float val = __bfloat162float(hval[size_t(t) * channels + 2 * kw + h * dv + v]);
+                    float ch = (val - float(pred)) * g.y;
+                    double y = 0;
+                    for (int i = 0; i < dk; ++i) {
+                        col[i] += ch * kp[i];
+                        y += col[i] * qp[i];
+                    }
+                    ref_out[(size_t(t) * vh + h) * dv + v] = __float2bfloat16_rn(float(y));
+                }
+            }
+        }
+    }
+
+    Buf<float> dstate_f32(hstate.size()), dstate_bf16(hstate.size()), dqk(hqk.size());
+    Buf<B> dqk_bf16(hqk_bf16.size()), dval(hval.size()), dout_f32(ref_out.size()),
+        dout_bf16(ref_out.size());
+    Buf<float2> dgates(hgates.size());
+    Buf<Segment> dsegs(hsegs.size());
+    dstate_f32.upload(hstate);
+    dstate_bf16.upload(hstate);
+    dqk.upload(hqk);
+    dqk_bf16.upload(hqk_bf16);
+    dval.upload(hval);
+    dgates.upload(hgates);
+    dsegs.upload(hsegs);
+
+    dim3 grid(dv / 4, vh, int(hsegs.size()));
+    delta_scan<4, false, float><<<grid, 128>>>(dqk.p, dval.p, dgates.p, dstate_f32.p, dout_f32.p,
+                                               dsegs.p, kh, vh, dk, dv, channels);
+    delta_scan<4, false, B><<<grid, 128>>>(dqk_bf16.p, dval.p, dgates.p, dstate_bf16.p, dout_bf16.p,
+                                           dsegs.p, kh, vh, dk, dv, channels);
+    check(cudaDeviceSynchronize());
+
+    assert_f32_close("delta_scan<4,float>.state", dstate_f32.host(), ref_state, 1e-5f);
+    assert_bf16_close("delta_scan<4,float>.out", dout_f32.host(), ref_out, 1e-2f);
+    assert_f32_close("delta_scan<4,B>.state", dstate_bf16.host(), ref_state, 5e-3f);
+    assert_bf16_close("delta_scan<4,B>.out", dout_bf16.host(), ref_out, 2e-2f);
+    std::printf("delta_scan<4,float/B> float4 checks passed\n");
+}
+
+static void test_attention_prep_and_gate() {
+    const int heads = 16, kvh = 2, d = 256, page_stride = 16;
+    const float theta = 10000000.0f, eps = 1e-6f;
+    const int qwidth = heads * d, kvwidth = kvh * d, pitch = 2 * (qwidth + kvwidth);
+
+    for (int rotary : {64, 128}) {
+        const int n = 17, num_pages = 32;
+        auto hproj = rand_bf16(size_t(n) * pitch, 2300 + rotary, 1.0f);
+        auto hqw = rand_f32(d, 2400 + rotary, 0.3f);
+        auto hkw = rand_f32(d, 2500 + rotary, 0.3f);
+        std::vector<float> hinv(rotary / 2);
+        for (int j = 0; j < rotary / 2; ++j)
+            hinv[j] = float(std::pow(double(theta), -2.0 * j / rotary));
+
+        std::vector<Row> hrows(n);
+        for (int i = 0; i < n; ++i) {
+            hrows[i].token = i;
+            hrows[i].slot = i % 2;
+            hrows[i].pos = i * 19 + 3;
+        }
+        std::vector<int> hpages(2 * page_stride);
+        for (size_t i = 0; i < hpages.size(); ++i)
+            hpages[i] = int(i % num_pages);
+
+        const size_t cache_elems = size_t(num_pages) * page_size * 2 * kvwidth;
+        Buf<B> dproj(hproj.size()), dq_ref(size_t(n) * qwidth), dq_opt(size_t(n) * qwidth),
+            dcache_ref(cache_elems), dcache_opt(cache_elems);
+        Buf<float> dqw(d), dkw(d), dinv(hinv.size());
+        Buf<Row> drows(n);
+        Buf<int> dpages(hpages.size());
+        dproj.upload(hproj);
+        dqw.upload(hqw);
+        dkw.upload(hkw);
+        dinv.upload(hinv);
+        drows.upload(hrows);
+        dpages.upload(hpages);
+        check(cudaMemset(dcache_ref.p, 0, cache_elems * sizeof(B)));
+        check(cudaMemset(dcache_opt.p, 0, cache_elems * sizeof(B)));
+
+        prepare_attention<<<dim3(n, heads + kvh), 256>>>(
+            dproj.p, drows.p, dpages.p, dqw.p, dkw.p, dq_ref.p, dcache_ref.p, heads, kvh, d,
+            rotary, theta, eps, page_stride);
+        prepare_attention_256<<<dim3(n, (heads + kvh + 7) / 8), 256>>>(
+            dproj.p, drows.p, dpages.p, dqw.p, dkw.p, dinv.p, dq_opt.p, dcache_opt.p, heads, kvh,
+            rotary, eps, page_stride);
+        check(cudaDeviceSynchronize());
+
+        assert_bf16_close("prepare_attention_256.q", dq_opt.host(), dq_ref.host(), 2e-2f);
+        assert_bf16_close("prepare_attention_256.cache", dcache_opt.host(), dcache_ref.host(),
+                          2e-2f);
+    }
+
+    for (int dd : {128, 256}) {
+        const int n = 17, qw = heads * dd, kvw = kvh * dd, p = 2 * (qw + kvw);
+        auto hproj = rand_bf16(size_t(n) * p, 2600 + dd, 1.0f);
+        auto hout = rand_bf16(size_t(n) * qw, 2700 + dd, 1.0f);
+        Buf<B> dproj(hproj.size()), dout_ref(hout.size()), dout_opt(hout.size());
+        dproj.upload(hproj);
+        dout_ref.upload(hout);
+        dout_opt.upload(hout);
+
+        gate_attention<<<dim3(n, heads), dd>>>(dout_ref.p, dproj.p, heads, kvh);
+        gate_attention_vec<<<dim3(n, (heads + 7) / 8), 256>>>(dout_opt.p, dproj.p, heads, kvh, dd);
+        check(cudaDeviceSynchronize());
+
+        assert_bf16_close("gate_attention_vec", dout_opt.host(), dout_ref.host(), 0.0f);
+    }
+    std::printf("prepare_attention_256 & gate_attention_vec checks passed\n");
 }
 
 int main() {
@@ -318,6 +473,8 @@ int main() {
         test_swiglu_and_combine();
         test_convolution();
         test_delta_inputs_and_gated_norm();
+        test_delta_scan_vec();
+        test_attention_prep_and_gate();
         std::printf("ALL OPT KERNEL TESTS PASSED\n");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAILED: %s\n", e.what());

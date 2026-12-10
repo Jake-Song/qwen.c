@@ -3,6 +3,7 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <math_constants.h>
+#include <type_traits>
 #include "engine.hpp"
 
 namespace kernels {
@@ -318,6 +319,90 @@ __global__ void prepare_attention(const B* proj, const Row* rows, const int* pag
         cache + (size_t(page) * page_size + r.pos % page_size) * 2 * kvwidth + (h - heads) * d + i;
     *dst = bf(val);
     dst[kvwidth] = base[off + kvwidth + i];
+}
+
+// Fast warp-per-head path for head_dim == 256, rotary divisible by 16 with power-of-2 half.
+// Grid: (n, ceil((heads + kvh) / 8)), Block: 256 (8 warps, zero SMEM, zero __syncthreads, zero powf).
+__global__ void prepare_attention_256(const B* __restrict__ proj, const Row* __restrict__ rows,
+                                      const int* __restrict__ pages, const float* __restrict__ qw,
+                                      const float* __restrict__ kw,
+                                      const float* __restrict__ inv_freq, B* __restrict__ q,
+                                      B* __restrict__ cache, int heads, int kvh, int rotary,
+                                      float eps, int page_stride) {
+    const int row = blockIdx.x;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.y * 8 + warp;
+    if (h >= heads + kvh)
+        return;
+
+    const bool key = h >= heads;
+    const int qwidth = heads * 256, kvwidth = kvh * 256, pitch = 2 * (qwidth + kvwidth);
+    const B* base = proj + size_t(row) * pitch;
+    const int off = key ? 2 * qwidth + (h - heads) * 256 : 2 * h * 256;
+
+    const uint4 xv = reinterpret_cast<const uint4*>(base + off)[lane];
+    const float4* wp = reinterpret_cast<const float4*>(key ? kw : qw);
+    const float4 wa = wp[2 * lane], wb = wp[2 * lane + 1];
+    const __nv_bfloat162* xp = reinterpret_cast<const __nv_bfloat162*>(&xv);
+    const float2 x0 = __bfloat1622float2(xp[0]);
+    const float2 x1 = __bfloat1622float2(xp[1]);
+    const float2 x2 = __bfloat1622float2(xp[2]);
+    const float2 x3 = __bfloat1622float2(xp[3]);
+
+    const float sq = x0.x * x0.x + x0.y * x0.y + x1.x * x1.x + x1.y * x1.y + x2.x * x2.x +
+                     x2.y * x2.y + x3.x * x3.x + x3.y * x3.y;
+    const float scale = rsqrtf(warp_sum(sq) * (1.0f / 256.0f) + eps);
+
+    float v[8] = {
+        rounded(x0.x * scale * (1.0f + wa.x)), rounded(x0.y * scale * (1.0f + wa.y)),
+        rounded(x1.x * scale * (1.0f + wa.z)), rounded(x1.y * scale * (1.0f + wa.w)),
+        rounded(x2.x * scale * (1.0f + wb.x)), rounded(x2.y * scale * (1.0f + wb.y)),
+        rounded(x3.x * scale * (1.0f + wb.z)), rounded(x3.y * scale * (1.0f + wb.w)),
+    };
+
+    const Row r = rows[row];
+    const int half = rotary >> 1;
+    const int xor_dist = half >> 3;
+    float peer[8];
+#pragma unroll
+    for (int k = 0; k < 8; ++k)
+        peer[k] = __shfl_xor_sync(0xffffffff, v[k], xor_dist);
+
+    const int base_i = lane << 3;
+    if (base_i < rotary) {
+        const bool first_half = base_i < half;
+        const int j0 = base_i & (half - 1);
+        const float4 f0 = *reinterpret_cast<const float4*>(inv_freq + j0);
+        const float4 f1 = *reinterpret_cast<const float4*>(inv_freq + j0 + 4);
+        const float freqs[8] = {f0.x, f0.y, f0.z, f0.w, f1.x, f1.y, f1.z, f1.w};
+        const float pos_f = float(r.pos);
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            float s, c;
+            sincosf(pos_f * freqs[k], &s, &c);
+            const float rot = first_half ? -peer[k] : peer[k];
+            v[k] = rounded(v[k] * rounded(c)) + rounded(rot * rounded(s));
+        }
+    }
+
+    uint4 ov;
+    __nv_bfloat162* op = reinterpret_cast<__nv_bfloat162*>(&ov);
+    op[0] = __floats2bfloat162_rn(v[0], v[1]);
+    op[1] = __floats2bfloat162_rn(v[2], v[3]);
+    op[2] = __floats2bfloat162_rn(v[4], v[5]);
+    op[3] = __floats2bfloat162_rn(v[6], v[7]);
+
+    if (!key) {
+        reinterpret_cast<uint4*>(q + size_t(row) * qwidth + h * 256)[lane] = ov;
+        return;
+    }
+
+    const int page = pages[r.slot * page_stride + r.pos / page_size];
+    B* dst =
+        cache + (size_t(page) * page_size + r.pos % page_size) * 2 * kvwidth + (h - heads) * 256;
+    reinterpret_cast<uint4*>(dst)[lane] = ov;
+    reinterpret_cast<uint4*>(dst + kvwidth)[lane] =
+        reinterpret_cast<const uint4*>(base + off + kvwidth)[lane];
 }
 
 __device__ inline unsigned shared_address(const void* p) {
@@ -681,6 +766,38 @@ __global__ void gate_attention(B* out, const B* proj, int heads, int kvh) {
     value = bf(f(value) * rounded(sigmoid(gate)));
 }
 
+// Vectorized warp-per-head gate_attention for head_dim divisible by 8 (e.g., d=256 -> 1 uint4/lane).
+// Grid: (n, ceil(heads / 8)), Block: 256 (8 warps).
+__global__ void gate_attention_vec(B* __restrict__ out, const B* __restrict__ proj, int heads,
+                                   int kvh, int d) {
+    const int row = blockIdx.x;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.y * 8 + warp;
+    if (h >= heads)
+        return;
+
+    const int d_vecs = d >> 3;
+    const uint4* gp =
+        reinterpret_cast<const uint4*>(proj + size_t(row) * 2 * (heads + kvh) * d + (2 * h + 1) * d);
+    uint4* op = reinterpret_cast<uint4*>(out + (size_t(row) * heads + h) * d);
+    for (int v = lane; v < d_vecs; v += 32) {
+        const uint4 gv = gp[v];
+        const uint4 xv = op[v];
+        const __nv_bfloat162* g2 = reinterpret_cast<const __nv_bfloat162*>(&gv);
+        const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(&xv);
+        uint4 ov;
+        __nv_bfloat162* o2 = reinterpret_cast<__nv_bfloat162*>(&ov);
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const float2 gf = __bfloat1622float2(g2[k]);
+            const float2 xf = __bfloat1622float2(x2[k]);
+            o2[k] = __floats2bfloat162_rn(xf.x * rounded(sigmoid(gf.x)),
+                                          xf.y * rounded(sigmoid(gf.y)));
+        }
+        op[v] = ov;
+    }
+}
+
 struct ConvolutionTile {
     static constexpr int width = 32;
     int segment, offset, length;
@@ -946,9 +1063,11 @@ __global__ void delta_inputs(const B* values, const B* proj, const float* alog, 
 
 // Fast warp-per-head path for dk == 128 and channels % 4 == 0.
 // Grid: (n, ceil(kh / 8)), Block: 256 (8 warps, zero __syncthreads, zero SMEM).
+// `QK = B` writes BF16 (half HBM traffic for FLA cp.async); `QK = float` writes FP32.
+template <class QK = float>
 __global__ void delta_inputs_128(const B* __restrict__ values, const B* __restrict__ proj,
                                  const float* __restrict__ alog, const float* __restrict__ bias,
-                                 float* __restrict__ qk, float2* __restrict__ gates, int kh, int vh,
+                                 QK* __restrict__ qk, float2* __restrict__ gates, int kh, int vh,
                                  int vw, int channels, int pitch) {
     const int r = blockIdx.x;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -967,11 +1086,23 @@ __global__ void delta_inputs_128(const B* __restrict__ values, const B* __restri
         const float k_sq = ka.x * ka.x + ka.y * ka.y + kb.x * kb.x + kb.y * kb.y;
         const float qs = rsqrtf(warp_sum(q_sq) + 1e-6f) * rsqrtf(128.0f);
         const float ks = rsqrtf(warp_sum(k_sq) + 1e-6f);
-        float* dest = qk + size_t(r) * 2 * kw + h * 128;
-        reinterpret_cast<float4*>(dest)[lane] =
-            make_float4(qa.x * qs, qa.y * qs, qb.x * qs, qb.y * qs);
-        reinterpret_cast<float4*>(dest + kw)[lane] =
-            make_float4(ka.x * ks, ka.y * ks, kb.x * ks, kb.y * ks);
+        QK* dest = qk + size_t(r) * 2 * kw + h * 128;
+        if constexpr (std::is_same_v<QK, B>) {
+            uint2 qo, ko;
+            __nv_bfloat162* qop = reinterpret_cast<__nv_bfloat162*>(&qo);
+            __nv_bfloat162* kop = reinterpret_cast<__nv_bfloat162*>(&ko);
+            qop[0] = __floats2bfloat162_rn(qa.x * qs, qa.y * qs);
+            qop[1] = __floats2bfloat162_rn(qb.x * qs, qb.y * qs);
+            kop[0] = __floats2bfloat162_rn(ka.x * ks, ka.y * ks);
+            kop[1] = __floats2bfloat162_rn(kb.x * ks, kb.y * ks);
+            reinterpret_cast<uint2*>(dest)[lane] = qo;
+            reinterpret_cast<uint2*>(dest + kw)[lane] = ko;
+        } else {
+            reinterpret_cast<float4*>(dest)[lane] =
+                make_float4(qa.x * qs, qa.y * qs, qb.x * qs, qb.y * qs);
+            reinterpret_cast<float4*>(dest + kw)[lane] =
+                make_float4(ka.x * ks, ka.y * ks, kb.x * ks, kb.y * ks);
+        }
     }
 
     if (blockIdx.y == 0) {
@@ -987,8 +1118,9 @@ __global__ void delta_inputs_128(const B* __restrict__ values, const B* __restri
 
 // Keep one value column of S in a warp's registers through a prompt chunk.
 // State storage is transposed so consecutive lanes access consecutive keys.
-template <int words, bool verify = false>
-__global__ void delta_scan(const float* qk, const B* values, const float2* gates, float* state,
+// For words == 4 && dk == 128, uses 16B float4 loads/stores on S and vectorized Q/K loads.
+template <int words, bool verify = false, class QK = float>
+__global__ void delta_scan(const QK* qk, const B* values, const float2* gates, float* state,
                            B* out, const Segment* segments, int kh, int vh, int dk, int dv,
                            int channels, float* changes = nullptr, float* factors = nullptr,
                            int draft_depth = 0) {
@@ -999,6 +1131,83 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
 
     Segment s = segments[blockIdx.z];
     float* column = state + ((size_t(s.slot) * vh + h) * dv + v) * dk;
+    const int kw = kh * dk, key_head = h / (vh / kh), vw = vh * dv;
+    const size_t log_base = size_t(s.slot) * draft_depth;
+
+    if constexpr (words == 4) {
+        if (dk == 128 && (!verify || (vh & 3) == 0)) {
+            const int i0 = lane << 2;
+            float4 m =
+                s.position ? *reinterpret_cast<const float4*>(column + i0) : make_float4(0, 0, 0, 0);
+            if constexpr (verify) {
+                for (int t = 0; t < s.accepted_drafts; ++t) {
+                    const float* log = factors + size_t(s.accepted_journal + t) * (kw + vh);
+                    const float decay = log[kw + h],
+                                change = changes[(log_base + t) * vw + h * dv + v];
+                    const float4 lv = *reinterpret_cast<const float4*>(log + key_head * 128 + i0);
+                    m.x = fmaf(change, lv.x, m.x * decay);
+                    m.y = fmaf(change, lv.y, m.y * decay);
+                    m.z = fmaf(change, lv.z, m.z * decay);
+                    m.w = fmaf(change, lv.w, m.w * decay);
+                }
+            }
+            for (int t = s.first; t < s.first + s.length; ++t) {
+                const QK* qp = qk + size_t(t) * 2 * kw + key_head * 128 + i0;
+                float4 qv, kv;
+                if constexpr (std::is_same_v<QK, B>) {
+                    const uint2 qr = *reinterpret_cast<const uint2*>(qp);
+                    const uint2 kr = *reinterpret_cast<const uint2*>(qp + kw);
+                    const __nv_bfloat162* q2 = reinterpret_cast<const __nv_bfloat162*>(&qr);
+                    const __nv_bfloat162* k2 = reinterpret_cast<const __nv_bfloat162*>(&kr);
+                    const float2 qa = __bfloat1622float2(q2[0]), qb = __bfloat1622float2(q2[1]);
+                    const float2 ka = __bfloat1622float2(k2[0]), kb = __bfloat1622float2(k2[1]);
+                    qv = make_float4(qa.x, qa.y, qb.x, qb.y);
+                    kv = make_float4(ka.x, ka.y, kb.x, kb.y);
+                } else {
+                    qv = *reinterpret_cast<const float4*>(qp);
+                    kv = *reinterpret_cast<const float4*>(qp + kw);
+                }
+                const float2 gate = gates[size_t(t) * vh + h];
+                m.x *= gate.x;
+                m.y *= gate.x;
+                m.z *= gate.x;
+                m.w *= gate.x;
+                const float predicted = m.x * kv.x + m.y * kv.y + m.z * kv.z + m.w * kv.w;
+                const float value = f(values[size_t(t) * channels + 2 * kw + h * dv + v]);
+                const float change = (value - warp_sum(predicted)) * gate.y;
+                m.x = fmaf(change, kv.x, m.x);
+                m.y = fmaf(change, kv.y, m.y);
+                m.z = fmaf(change, kv.z, m.z);
+                m.w = fmaf(change, kv.w, m.w);
+                const float y = warp_sum(m.x * qv.x + m.y * qv.y + m.z * qv.z + m.w * qv.w);
+                if (!lane)
+                    out[(size_t(t) * vh + h) * dv + v] = bf(y);
+                if constexpr (verify) {
+                    if (s.draft >= 0 && t == s.first) {
+                        *reinterpret_cast<float4*>(column + i0) = m;
+                    } else if (s.draft >= 0) {
+                        const int offset = t - s.first - 1;
+                        if (!lane)
+                            changes[(log_base + offset) * vw + h * dv + v] = change;
+                        if (!v) {
+                            float* log = factors + size_t(s.draft + offset) * (kw + vh);
+                            if (!lane)
+                                log[kw + h] = gate.x;
+                            if (h % (vh / kh) == 0)
+                                *reinterpret_cast<float4*>(log + (h / (vh / kh)) * 128 + i0) = kv;
+                        }
+                    }
+                }
+            }
+            if constexpr (verify) {
+                if (s.draft >= 0)
+                    return;
+            }
+            *reinterpret_cast<float4*>(column + i0) = m;
+            return;
+        }
+    }
+
     float memory[words];
 
 #pragma unroll
@@ -1007,12 +1216,7 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
         memory[j] = s.position && i < dk ? column[i] : 0;
     }
 
-    const int kw = kh * dk, key_head = h / (vh / kh), vw = vh * dv;
-    const size_t log_base = size_t(s.slot) * draft_depth;
     if constexpr (verify) {
-        // A warp exclusively owns the rank-one change for its value column. It can
-        // read that change here and overwrite it later, just as the convolution can
-        // reuse each channel's history log. Only shared keys and gates need two banks.
         for (int t = 0; t < s.accepted_drafts; ++t) {
             const float* log = factors + size_t(s.accepted_journal + t) * (kw + vh);
             const float decay = log[kw + h], change = changes[(log_base + t) * vw + h * dv + v];
@@ -1026,14 +1230,17 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
     }
 
     for (int t = s.first; t < s.first + s.length; ++t) {
-        const float* q = qk + size_t(t) * 2 * kw + key_head * dk;
+        const QK* q = qk + size_t(t) * 2 * kw + key_head * dk;
         float2 gate = gates[size_t(t) * vh + h];
         float keys[words], predicted = 0;
 
 #pragma unroll
         for (int j = 0; j < words; ++j) {
             int i = lane + 32 * j;
-            keys[j] = i < dk ? q[kw + i] : 0;
+            if constexpr (std::is_same_v<QK, B>)
+                keys[j] = i < dk ? f(q[kw + i]) : 0;
+            else
+                keys[j] = i < dk ? q[kw + i] : 0;
             memory[j] *= gate.x;
             predicted += memory[j] * keys[j];
         }
@@ -1047,8 +1254,12 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
             int i = lane + 32 * j;
             memory[j] += change * keys[j];
 
-            if (i < dk)
-                y += memory[j] * q[i];
+            if (i < dk) {
+                if constexpr (std::is_same_v<QK, B>)
+                    y += memory[j] * f(q[i]);
+                else
+                    y += memory[j] * q[i];
+            }
         }
 
         y = warp_sum(y);
@@ -1057,7 +1268,6 @@ __global__ void delta_scan(const float* qk, const B* values, const float2* gates
             out[(size_t(t) * vh + h) * dv + v] = bf(y);
         if constexpr (verify) {
             if (s.draft >= 0 && t == s.first) {
-                // The first input has already been emitted. Only it is unconditionally committed.
                 for (int j = 0; j < words; ++j)
                     if (lane + 32 * j < dk)
                         column[lane + 32 * j] = memory[j];
