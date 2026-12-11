@@ -1,0 +1,355 @@
+{
+ "trace_sha256": "09967d9506a0f8c86cac31d2fd11c5a05f6152759ae3dda4e82f2c7c7e4e83db",
+ "profile": "serial",
+ "block_tokens": 1088,
+ "pool_blocks": 296,
+ "cap": 16,
+ "timing": {
+  "k0": {
+   "median_abs_ttft_error_ms": 13.140699999999157,
+   "base_ms": 20,
+   "prefill_us": 90,
+   "api_ms": 20,
+   "api_us": 3
+  },
+  "k3": {
+   "median_abs_ttft_error_ms": 20.120750000000363,
+   "base_ms": 100,
+   "prefill_us": 20,
+   "api_ms": 20,
+   "api_us": 0
+  }
+ },
+ "validation": {
+  "qwen-0/serial-r1": {
+   "forced": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": 0.056099999991531035,
+     "median_abs": 11.699699999999538
+    },
+    "mismatches": {}
+   },
+   "free": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": 0.056099999991531035,
+     "median_abs": 11.699699999999538
+    },
+    "mismatches": {}
+   },
+   "recorded_gdn_evictions": {
+    "attention": 0,
+    "gdn_0": 53,
+    "gdn_1": 53,
+    "gdn_2": 53
+   }
+  },
+  "qwen-0/serial-r2": {
+   "forced": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": 2.929949999991557,
+     "median_abs": 14.17059999999978
+    },
+    "mismatches": {}
+   },
+   "free": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": 2.929949999991557,
+     "median_abs": 14.17059999999978
+    },
+    "mismatches": {}
+   },
+   "recorded_gdn_evictions": {
+    "attention": 0,
+    "gdn_0": 53,
+    "gdn_1": 53,
+    "gdn_2": 53
+   }
+  },
+  "qwen-3/serial-r1": {
+   "forced": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": -9.148050000000268,
+     "median_abs": 18.766850000000076
+    },
+    "mismatches": {}
+   },
+   "free": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": -9.148050000000268,
+     "median_abs": 18.766850000000076
+    },
+    "mismatches": {}
+   },
+   "recorded_gdn_evictions": {
+    "attention": 0,
+    "gdn_0": 53,
+    "gdn_1": 53,
+    "gdn_2": 53
+   }
+  },
+  "qwen-3/serial-r2": {
+   "forced": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": 19.162300000001103,
+     "median_abs": 22.03875000000069
+    },
+    "mismatches": {}
+   },
+   "free": {
+    "cached_tokens": 16320,
+    "reachable_tokens": 16320,
+    "ordered_tokens": 16320,
+    "recorded_tokens": 16320,
+    "exact_turns": 16,
+    "turns": 16,
+    "lost_tokens_by_cause": {},
+    "evictions": {
+     "gdn_0/cap": 53,
+     "gdn_1/cap": 53,
+     "gdn_2/cap": 53
+    },
+    "skipped_saves": 0,
+    "starved_maps": 0,
+    "ttft_error_ms": {
+     "median": 19.162300000001103,
+     "median_abs": 22.03875000000069
+    },
+    "mismatches": {}
+   },
+   "recorded_gdn_evictions": {
+    "attention": 0,
+    "gdn_0": 53,
+    "gdn_1": 53,
+    "gdn_2": 53
+   }
+  }
+ },
+ "vllm_vs_order_oracle": {
+  "vllm-0/serial-r1": {
+   "recorded_tokens": 16320,
+   "ordered_oracle_tokens": 16320,
+   "recorded_minus_ordered_blocks": {
+    "0": 16
+   }
+  },
+  "vllm-0/serial-r2": {
+   "recorded_tokens": 16320,
+   "ordered_oracle_tokens": 16320,
+   "recorded_minus_ordered_blocks": {
+    "0": 16
+   }
+  },
+  "vllm-3/serial-r1": {
+   "recorded_tokens": 16320,
+   "ordered_oracle_tokens": 16320,
+   "recorded_minus_ordered_blocks": {
+    "0": 16
+   }
+  },
+  "vllm-3/serial-r2": {
+   "recorded_tokens": 16320,
+   "ordered_oracle_tokens": 16320,
+   "recorded_minus_ordered_blocks": {
+    "0": 16
+   }
+  }
+ },
+ "sweep": [
+  {
+   "pool_blocks": 296,
+   "policy": "lru",
+   "cap": 8,
+   "samples": 80,
+   "cached_tokens": {
+    "mean": 9792,
+    "min": 9792,
+    "p10": 9792,
+    "max": 9792
+   },
+   "lost_tokens_by_cause": {
+    "gdn_cap": 6528.0
+   },
+   "evictions": {
+    "gdn_0/cap": 67.0,
+    "gdn_1/cap": 67.0,
+    "gdn_2/cap": 67.0
+   }
+  },
+  {
+   "pool_blocks": 296,
+   "policy": "lru",
+   "cap": 16,
+   "samples": 80,
+   "cached_tokens": {
+    "mean": 16320,
+    "min": 16320,
+    "p10": 16320,
+    "max": 16320
+   },
+   "lost_tokens_by_cause": {},
+   "evictions": {
+    "gdn_0/cap": 53.0,
+    "gdn_1/cap": 53.0,
+    "gdn_2/cap": 53.0
+   }
+  },
+  {
+   "pool_blocks": 296,
+   "policy": "lru",
+   "cap": null,
+   "samples": 80,
+   "cached_tokens": {
+    "mean": 16320,
+    "min": 16320,
+    "p10": 16320,
+    "max": 16320
+   },
+   "lost_tokens_by_cause": {},
+   "evictions": {}
+  },
+  {
+   "pool_blocks": 296,
+   "policy": "deepest",
+   "cap": 8,
+   "samples": 80,
+   "cached_tokens": {
+    "mean": 16320,
+    "min": 16320,
+    "p10": 16320,
+    "max": 16320
+   },
+   "lost_tokens_by_cause": {},
+   "evictions": {
+    "gdn_0/cap": 1.0,
+    "gdn_1/cap": 1.0,
+    "gdn_2/cap": 1.0
+   }
+  },
+  {
+   "pool_blocks": 296,
+   "policy": "deepest",
+   "cap": 16,
+   "samples": 80,
+   "cached_tokens": {
+    "mean": 16320,
+    "min": 16320,
+    "p10": 16320,
+    "max": 16320
+   },
+   "lost_tokens_by_cause": {},
+   "evictions": {}
+  },
+  {
+   "pool_blocks": 296,
+   "policy": "deepest",
+   "cap": null,
+   "samples": 80,
+   "cached_tokens": {
+    "mean": 16320,
+    "min": 16320,
+    "p10": 16320,
+    "max": 16320
+   },
+   "lost_tokens_by_cause": {},
+   "evictions": {}
+  }
+ ]
+}

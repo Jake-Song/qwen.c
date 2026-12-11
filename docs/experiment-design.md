@@ -2,7 +2,7 @@
 
 [레이어 세분화](./performance-layers.md)에서 정의한 9개 레이어를 **바닥(Layer 9) → 상단(Layer 1)** 순서로 하나씩 쌓아 올리며, `qwen.c`와 `vLLM`의 성능 차이를 밀리초(ms)와 % 단위로 귀속(attribution)하기 위한 실험 프로토콜입니다.
 
-- 관련 문서: [레이어 세분화](./performance-layers.md) · [벤치마크 설계](./benchmark-design.md)
+- 관련 문서: [레이어 세분화](./performance-layers.md) · [벤치마크 설계](./benchmark-design.md) · [S5·S4·S6~S9 상세 설계](./experiment-design-s4-s9.md)
 
 ---
 
@@ -71,6 +71,8 @@ $$\Delta\text{TTFT}_{\text{E2E}} = \underbrace{\Delta T_{\text{HTTP+Tok+IPC}}}_{
 ---
 
 ## 5. 최우선 착수 순서 (ROI 기준)
+
+2~4순위의 상세 설계와 갱신된 기준선은 [S5 · S4 · S6~S9 상세 실험 설계](./experiment-design-s4-s9.md)에 있습니다.
 
 1. **1순위 — S1 + S2 + S3 ($B=1, 4$, $K=0$ 순수 Decode `nsys` 비교)**
    - 기존 벤치마크에서 캐시 적중률이 동일한데도 발생한 **+1.53 ms/step**(`8.29 ms` vs `6.76 ms`) 격차를 `MoE 커널`, `GDN 순환 커널`, `CUDA Graph gap`, `스텝 간 호스트 버블`로 즉시 쪼갤 수 있음.
