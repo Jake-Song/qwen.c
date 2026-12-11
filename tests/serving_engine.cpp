@@ -33,16 +33,21 @@ struct Engine::Impl {
 };
 
 Engine::Engine(const Checkpoint& model, int max_seqs, int max_rows, int context, double fraction,
-               bool flash, bool, int mtp_depth, int, int, int entries)
+               bool flash, bool, int mtp_depth, int, int, bool prefix, int kv_blocks)
     : impl(std::make_unique<Impl>()), slots(max_seqs), page_group(flash ? 4 : 1),
-      prefix_entries(entries), prefix_block_tokens(prefix_checkpoint_tokens(model.c, page_group)) {
+      prefix_block_tokens(prefix_checkpoint_tokens(model.c, page_group)), prefix_cache(prefix) {
     const int full = std::count(model.c.full.begin(), model.c.full.end(), true);
     const int linear = int(model.c.full.size()) - full;
     has_attention = full || mtp_depth;
     gdn_groups = (linear + std::max(1, full) - 1) / std::max(1, full);
     const int per_request = blocks_for_tokens(context);
     const int live = has_attention ? std::max(per_request, int(slots * per_request * fraction)) : 0;
-    pages = (live + entries * gdn_groups) * pages_per_block();
+    // Without a block cap, the fixture's spare memory after the live requests is one
+    // boundary of GDN states, the least the real engine accepts with the prefix cache.
+    const int blocks = kv_blocks ? kv_blocks : live + prefix * gdn_groups;
+    if (blocks < (has_attention ? per_request : 0) + prefix * gdn_groups)
+        throw std::runtime_error("--kv-blocks cannot hold one request");
+    pages = blocks * pages_per_block();
     impl->max_rows = max_rows;
     impl->context = context;
     if (!has_attention)

@@ -369,7 +369,8 @@ struct Engine::Impl {
     // Separate shape limits prevent variable FlashAttention layouts from evicting MoE graphs.
     GraphCache mixed_rows, mixed_attention, mixed_head;
     int max_rows, max_seqs, page_stride, page_count, shared_pitch, ff_pitch, draft_depth,
-        prefix_entries;
+        kv_blocks;
+    bool prefix_cache;
     Device<B> embedding, head;
     Device<float> final_norm;
     std::vector<Layer> layers;
@@ -426,7 +427,7 @@ struct Engine::Impl {
 
     Impl(const Checkpoint& model, int seqs, int max_tokens, int limit, double memory_fraction,
          bool flash_attention, bool recurrent_delta, int mtp_depth, int graph_limit,
-         int mixed_graph_buckets, int requested_prefix_entries)
+         int mixed_graph_buckets, bool prefix_cache, int kv_blocks)
         : c(model.c), graphs(flash_attention ? graph_limit : 0),
           mixed_rows(flash_attention ? mixed_graph_buckets : 0),
           mixed_attention(flash_attention ? mixed_graph_buckets : 0),
@@ -434,7 +435,7 @@ struct Engine::Impl {
           max_seqs(std::min(seqs, max_tokens)), page_stride(ceildiv(limit, page_size)),
           shared_pitch(ceildiv(2 * c.shared + 1, 8) * 8),
           ff_pitch(ceildiv(c.experts, 8) * 8 + shared_pitch), draft_depth(mtp_depth),
-          prefix_entries(requested_prefix_entries), flash(flash_attention) {
+          kv_blocks(kv_blocks), prefix_cache(prefix_cache), flash(flash_attention) {
         cudaDeviceProp gpu{};
         CUDA(cudaGetDeviceProperties(&gpu, 0));
 
@@ -655,7 +656,7 @@ struct Engine::Impl {
         // Every pool page has one slice in each attention layer. A GDN group
         // reuses these same slices. A recurrent-only model needs one backing plane.
         const size_t page_cost =
-            std::max(kv_layers, int(prefix_entries != 0)) * plane_elements * sizeof(B);
+            std::max(kv_layers, int(prefix_cache)) * plane_elements * sizeof(B);
         const int block_pages = prefix_checkpoint_tokens(c, page_group) / page_size;
         const startup::PoolLimits limits{slot_cost, page_cost, block_pages,
                                          kv_layers ? ceildiv(page_stride, block_pages) : 0,
@@ -666,8 +667,8 @@ struct Engine::Impl {
         const size_t reserve = size_t((1.0 - memory_fraction) * total);
         // Bound the dummy shape by what could fit. Final slots and KV storage are allocated
         // only after the eager forward and the destruction of its disposable cache.
-        const auto upper =
-            limits.fit(startup::available_bytes(before, reserve), max_seqs, prefix_entries);
+        const auto upper = limits.fit(startup::available_bytes(before, reserve), max_seqs,
+                                      prefix_cache, kv_blocks);
         const auto batch =
             startup::dummy_batch(max_rows, upper.slots, limit, block_pages * page_size,
                                  upper.pages / block_pages, kv_layers != 0, mtp_depth, c.vocab);
@@ -676,9 +677,8 @@ struct Engine::Impl {
         CUDA(cudaMemGetInfo(&after, &total));
         const size_t available =
             startup::available_bytes(std::min(before, after), reserve, transient);
-        const auto pool = limits.fit(available, max_seqs, prefix_entries);
+        const auto pool = limits.fit(available, max_seqs, prefix_cache, kv_blocks);
         max_seqs = pool.slots;
-        prefix_entries = pool.entries;
         page_count = pool.pages;
         slot_pages.resize(max_seqs);
         if (mtp_depth)
@@ -698,7 +698,7 @@ struct Engine::Impl {
         }
         if (mtp_depth)
             cache_planes.push_back(mtp_layer.cache.kv.p);
-        if (!kv_layers && prefix_entries) {
+        if (!kv_layers && prefix_cache) {
             gdn_only_plane.allocate(page_count * plane_elements);
             cache_planes.push_back(gdn_only_plane.p);
         }
@@ -712,9 +712,10 @@ struct Engine::Impl {
                   << (flash ? ", FlashAttention 2" : "")
                   << (delta_runs.p ? ", 64-token DeltaNet prefill" : "")
                   << (mtp_depth ? ", MTP drafts " + std::to_string(mtp_depth) : "")
-                  << (prefix_entries ? ", prefix cache enabled, GDN entries/group " +
-                                           std::to_string(prefix_entries)
-                                     : "")
+                  << (block_pages
+                          ? ", " + std::to_string(page_count / block_pages) + " KV blocks"
+                          : "")
+                  << (prefix_cache ? ", prefix cache enabled" : "")
                   << (flash && graph_limit ? ", CUDA graphs" : "") << "\n";
     }
 
@@ -1177,13 +1178,13 @@ struct Engine::Impl {
 
 Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, double fraction,
                bool flash_attention, bool recurrent_delta, int mtp_depth, int cuda_graphs,
-               int mixed_graph_buckets, int prefix_entries)
+               int mixed_graph_buckets, bool prefix_cache, int kv_blocks)
     : impl(std::make_unique<Impl>(model, seqs, max_rows, limit, fraction, flash_attention,
                                   recurrent_delta, mtp_depth, cuda_graphs, mixed_graph_buckets,
-                                  prefix_entries)),
+                                  prefix_cache, kv_blocks)),
       slots(impl->max_seqs), pages(impl->page_count), page_group(impl->page_group),
-      prefix_entries(impl->prefix_entries),
       prefix_block_tokens(prefix_checkpoint_tokens(model.c, page_group)),
+      prefix_cache(impl->prefix_cache),
       has_attention(mtp_depth || std::count(model.c.full.begin(), model.c.full.end(), true)),
       gdn_groups(impl->gdn_groups) {}
 Engine::~Engine() = default;

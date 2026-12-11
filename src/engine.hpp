@@ -119,7 +119,8 @@ class Engine {
 public:
     // The pool allocates prefix_block_tokens at a time. The attention kernel reads
     // page_group contiguous 16-token pages per table entry (one with the native kernels).
-    int slots, pages, page_group, prefix_entries, prefix_block_tokens;
+    int slots, pages, page_group, prefix_block_tokens;
+    bool prefix_cache;
     int pages_per_block() const { return prefix_block_tokens / page_size; }
     int block_count() const { return pages / pages_per_block(); }
     int blocks_for_tokens(int n) const {
@@ -131,7 +132,8 @@ public:
     // `cuda_graphs` is how many are kept (0 issues every launch directly).
     Engine(const Checkpoint&, int max_seqs, int max_rows, int max_context, double memory_fraction,
            bool flash_attention = false, bool recurrent_delta = false, int mtp_depth = 0,
-           int cuda_graphs = 0, int mixed_graph_buckets = 0, int prefix_entries = 0);
+           int cuda_graphs = 0, int mixed_graph_buckets = 0, bool prefix_cache = false,
+           int kv_blocks = 0);
     ~Engine();
     // first == 0 starts a slot mapping. Later calls append whole group block IDs.
     void map_blocks(int slot, const std::vector<int>& blocks, size_t first = 0);

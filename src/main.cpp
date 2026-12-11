@@ -1,6 +1,7 @@
 #include "scheduler.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -31,6 +32,7 @@ static double number(const std::string& v) {
 }
 static Options options(int argc, char** argv) {
     Options o;
+    bool retention_set = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string flag = argv[i];
@@ -62,9 +64,19 @@ static Options options(int argc, char** argv) {
         else if (flag == "--prefill-batch-min")
             o.prefill_batch_min = positive(value(), 65536);
         else if (flag == "--prefix-cache") {
-            auto count = value();
-            o.prefix_entries = count == "0" ? 0 : positive(count, 65535);
-        } else if (flag == "--max-context")
+            if (i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0])))
+                throw std::runtime_error("--prefix-cache takes no value: cached GDN states share "
+                                         "the KV pool, which --kv-blocks can cap");
+            o.prefix_cache = true;
+        } else if (flag == "--prefix-retention") {
+            const std::string mode = value();
+            if (mode != "sparse" && mode != "all")
+                throw std::runtime_error("--prefix-retention must be sparse or all");
+            o.all_boundaries = mode == "all";
+            retention_set = true;
+        } else if (flag == "--kv-blocks")
+            o.kv_blocks = positive(value(), std::numeric_limits<int>::max());
+        else if (flag == "--max-context")
             o.context = positive(value(), 1048576);
         else if (flag == "--repeat")
             o.repeat = positive(value(), 1000);
@@ -106,8 +118,14 @@ static Options options(int argc, char** argv) {
             std::cout
                 << "qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
-                   "       [--serve [--max-waiting N]] [--prefill-batch-min N] [--prefix-cache N]\n"
-                   "       --prefix-cache enables shared prefix pages with up to N states per GDN group (default 0).\n"
+                   "       [--serve [--max-waiting N]] [--prefill-batch-min N] [--prefix-cache] [--kv-blocks N]\n"
+                   "       --prefix-cache reuses prompt prefixes; cached KV blocks and GDN states fill the memory\n"
+                   "       left after the request slots and share one LRU queue (default off).\n"
+                   "       [--prefix-retention sparse|all] keeps GDN states at the boundaries a later request\n"
+                   "       can resume from, the prompt end and shared-prefix junctions, as vLLM does (sparse,\n"
+                   "       default), or at every 1,088-token prompt boundary (all).\n"
+                   "       --kv-blocks caps the KV pool at N blocks (default: every slot at full context,\n"
+                   "       or all remaining memory with --prefix-cache).\n"
                    "       [--inspect] [--dump-logits DIR] [--warmup] [--repeat N] [--metrics FILE]\n"
                    "       [--longest-output-first] (offline batches only)\n"
                    "       [--flash-attention] [--cuda-graphs N] [--recurrent-delta] [--mtp-k 0..8] [--profile-moe] [--profile-phases]\n"
@@ -131,6 +149,9 @@ static Options options(int argc, char** argv) {
     if (o.profile_phases && (o.metrics.empty() || o.profile_moe))
         throw std::runtime_error(
             "--profile-phases requires --metrics FILE and excludes --profile-moe");
+
+    if (retention_set && !o.prefix_cache)
+        throw std::runtime_error("--prefix-retention requires --prefix-cache");
 
     if (o.mixed_graph_buckets && !o.flash_attention)
         throw std::runtime_error("--mixed-graph-buckets requires --flash-attention");
@@ -206,7 +227,7 @@ struct KindStats {
 };
 static json run(Engine& engine, const Config& c, const Options& o, const std::vector<Request>& req,
                 bool emit, bool dump_logits) {
-    Scheduler scheduler(engine, o.rows, o.mtp_depth, o.prefill_batch_min);
+    Scheduler scheduler(engine, o.rows, o.mtp_depth, o.prefill_batch_min, o.all_boundaries);
     size_t next = 0, inputs = 0, outputs = 0, peak = engine.used_memory();
     int steps = 0, max_active = 0;
     std::vector<double> ttft, itl, decode80_ms;
@@ -462,7 +483,7 @@ int main(int argc, char** argv) {
         if (o.serve) {
             Engine engine(model, o.seqs, o.rows, o.context, o.fraction, o.flash_attention,
                           o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets,
-                          o.prefix_entries);
+                          o.prefix_cache, o.kv_blocks);
             serve(engine, model.c, o);
             return 0;
         }
@@ -484,7 +505,7 @@ int main(int argc, char** argv) {
         int seqs = std::min<size_t>(o.seqs, requests.size());
         Engine engine(model, seqs, o.rows, o.context, o.fraction, o.flash_attention,
                       o.recurrent_delta, o.mtp_depth, o.cuda_graphs, o.mixed_graph_buckets,
-                      o.prefix_entries);
+                      o.prefix_cache, o.kv_blocks);
 
         if (!o.dump.empty())
             fs::create_directories(o.dump);

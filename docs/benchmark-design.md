@@ -25,7 +25,7 @@ Pi 코딩 벤치마크는 실제 코딩 에이전트의 멀티턴 HTTP 트래픽
 - **`qwen.c` 서버 ([`qwen_server.py`](../tools/pi_coding/qwen_server.py))**:
   - 기본 [`serving/app.py`](../serving/app.py) 위에 `/pi/v1/chat/completions` 엔드포인트를 추가한 전용 프런트엔드를 사용합니다.
   - vLLM 0.34의 `ChatCompletionRequest` 검증과 `Qwen3EngineToolParser`를 그대로 import하여 **토큰 1개마다** 스트리밍 툴 파싱을 수행합니다.
-  - 워커 옵션: `--flash-attention --mtp-k {0|3} --max-seqs 8 --max-context 32768 --max-batch-tokens 2048 --memory-fraction 0.96 --cuda-graphs 32 --max-waiting 32` (최신 캐시 실험에서는 `--prefix-cache 16` 추가).
+  - 워커 옵션: `--flash-attention --mtp-k {0|3} --max-seqs 8 --max-context 32768 --max-batch-tokens 2048 --memory-fraction 0.96 --cuda-graphs 32 --max-waiting 32` (캐시 실험에서는 `--prefix-cache` 추가. GDN 그룹별 상한을 없애기 전의 측정은 `--prefix-cache 16`).
 - **`vLLM` 서버 ([`serve.sh`](../tools/pi_coding/serve.sh))**:
   - `vLLM 0.34.0`, `--enable-prefix-caching`, `--enable-chunked-prefill`, `--mamba-cache-mode align`, `--mamba-ssm-cache-dtype float32`, `--mamba-cache-dtype bfloat16`, `--tool-call-parser qwen3_coder`, `--max-num-queued-reqs 32`, `VLLM_USE_BREAKABLE_CUDAGRAPH=0`.
 

@@ -107,7 +107,8 @@ class Worker {
 public:
     Worker(Engine& engine, const Config& config, const Options& options)
         : engine(engine), config(config), options(options),
-          scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min) {}
+          scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min,
+                    options.all_boundaries) {}
     bool idle() const { return !scheduler.has_work(); }
     void add_input_time(double seconds) { counters.input_seconds += seconds; }
 

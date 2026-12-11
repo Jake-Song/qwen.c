@@ -78,7 +78,7 @@ HTTP 프런트엔드       ──▶   Layer 1. HTTP / ASGI / SSE 스트리밍
 - **관련 코드**: [`src/scheduler.cpp`](../src/scheduler.cpp), [`src/engine.hpp`](../src/engine.hpp)
 - **비교 포인트**:
   - **실효 풀 용량 → 최대 동시 배치 크기(`max_seqs`)**: 시작 프로파일 여유 메모리 산정, 1,088토큰 정렬 패딩(80 KiB/블록), 지연 할당(lazy KV) 효율
-  - **Prefix 캐시 적중률 및 퇴출 정책**: 공용 GPU 풀에서 Full Attention(10층) 블록과 GDN(3그룹 × 10층) 경계 체크포인트의 보존·퇴출 우선순위, `--prefix-cache` 경계 상한
+  - **Prefix 캐시 적중률 및 퇴출 정책**: 공용 GPU 풀에서 Full Attention(10층) 블록과 GDN(3그룹 × 10층) 경계 체크포인트의 보존·퇴출 우선순위, 풀 크기(`--kv-blocks`)
   - **GDN 체크포인트 저장/복원 복사 비용**: `transfer_gdn_layer`의 GPU 메모리 대역폭 소비
 - **주요 영향 지표**: 프리필 스킵 비율(`cached_tokens / prompt_tokens`) → **TTFT** 및 멀티턴 **전체 처리량**
 

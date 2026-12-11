@@ -341,7 +341,7 @@ async def check_stream_preemption(command):
             "--mtp-k",
             "3",
         ]
-        async with worker(command + flags, int(bool(shared))) as client:
+        async with worker(command + flags, bool(shared)) as client:
             if shared:
                 await client.generate([("seed", [6] * (shared + 1), 1)])
             length = shared + 16 if shared else 2 * block - 8
@@ -398,7 +398,7 @@ async def check_http_cache(command):
 
     app = create_app(
         "fixture",
-        command + ["--prefix-cache", "4", "--max-context", "2048", "--max-batch-tokens", "512"],
+        command + ["--prefix-cache", "--max-context", "2048", "--max-batch-tokens", "512"],
         tokenizer_fixture,
     )
     body = {

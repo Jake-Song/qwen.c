@@ -5,36 +5,43 @@
 
 namespace startup {
 struct PoolSize {
-    int slots, entries, pages;
+    int slots, pages;
 };
 
 struct PoolLimits {
     size_t slot_bytes, page_bytes;
     int block_pages, request_blocks, gdn_groups;
 
-    PoolSize fit(size_t available, int slots, int entries) const {
+    // max_blocks > 0 caps the pool, as tests and fixed-size comparisons need. Otherwise the
+    // pool stops at every slot's full context without the prefix cache, and with it takes
+    // the remaining memory: cached blocks age out of the one shared free queue.
+    PoolSize fit(size_t available, int slots, bool prefix_cache, int max_blocks = 0) const {
         const size_t block_bytes = block_pages * page_bytes;
         const size_t one_request = request_blocks * block_bytes;
-        const size_t one_boundary = gdn_groups * block_bytes;
+        const size_t boundary_blocks = prefix_cache ? gdn_groups : 0;
+        if (max_blocks && size_t(max_blocks) < request_blocks + boundary_blocks)
+            throw std::runtime_error("--kv-blocks " + std::to_string(max_blocks) +
+                                     " cannot hold one request at the configured context" +
+                                     (boundary_blocks ? " and one GDN boundary" : ""));
         if (available < one_request + slot_bytes)
             throw std::runtime_error(
                 "insufficient VRAM for one request at the configured context limit");
         if (slot_bytes) {
-            const size_t minimum_cache = entries ? one_boundary : 0;
+            const size_t minimum_cache = boundary_blocks * block_bytes;
             if (minimum_cache > available - one_request - slot_bytes)
                 throw std::runtime_error(
                     "insufficient VRAM for a request and the GDN cache groups");
             slots = std::min<size_t>(slots, (available - one_request - minimum_cache) / slot_bytes);
-            if (entries)
-                entries = std::min<size_t>(entries, (available - one_request - slots * slot_bytes) /
-                                                        one_boundary);
         }
-        const size_t cap = size_t(slots) * request_blocks + size_t(entries) * gdn_groups;
-        const size_t blocks =
-            block_bytes ? std::min({cap, (available - slots * slot_bytes) / block_bytes,
-                                    size_t(std::numeric_limits<int>::max() / block_pages)})
-                        : 0;
-        return {slots, entries, int(blocks * block_pages)};
+        if (!block_bytes)
+            return {slots, 0};
+        size_t blocks = std::min((available - slots * slot_bytes) / block_bytes,
+                                 size_t(std::numeric_limits<int>::max() / block_pages));
+        if (!prefix_cache)
+            blocks = std::min(blocks, size_t(slots) * request_blocks);
+        if (max_blocks)
+            blocks = std::min(blocks, size_t(max_blocks));
+        return {slots, int(blocks * block_pages)};
     }
 };
 

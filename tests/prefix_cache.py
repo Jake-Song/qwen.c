@@ -60,12 +60,22 @@ class Client:
         return e
 
 
+def cache_flags(cache, every=False):
+    """False disables the prefix cache, True sizes the pool from memory, N caps it at N blocks.
+
+    `every` saves GDN states at every prompt boundary instead of the default sparse retention.
+    """
+    if cache is False:
+        return []
+    retention = ["--prefix-retention", "all"] if every else []
+    return ["--prefix-cache", *retention, *([] if cache is True else ["--kv-blocks", str(cache)])]
+
+
 @asynccontextmanager
-async def worker(command, entries):
+async def worker(command, cache, every=False):
     proc = await asyncio.create_subprocess_exec(
         *command,
-        "--prefix-cache",
-        str(entries),
+        *cache_flags(cache, every),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )
@@ -99,9 +109,9 @@ async def verify(command, block, depth):
     command = [*command, "--mtp-k", str(depth)]
     reference = {}
     cold_drafts = None
-    for capacity in (0, 8):
+    for cache, every in ((False, False), (True, True), (True, False)):
         results = {}
-        async with worker(command, capacity) as client:
+        async with worker(command, cache, every) as client:
             assert client.prefix_block == block
             for jobs in groups:
                 results.update(await client.generate(jobs))
@@ -109,7 +119,7 @@ async def verify(command, block, depth):
                     # The seed generated only one token and could not run a draft verification.
                     counts = (await client.stats())["mtp"]
                     drafts = (counts["proposed_by_depth"], counts["accepted_by_depth"])
-                    if not capacity:
+                    if not cache:
                         cold_drafts = drafts
                     else:
                         assert drafts == cold_drafts, (drafts, cold_drafts)
@@ -127,7 +137,7 @@ async def verify(command, block, depth):
         assert stats["rows"]["prefill"] + hit == logical
         assert stats["prefix_cache"]["cached_tokens"] == hit
         outputs = {key: row["tokens"] for key, row in results.items()}
-        if not capacity:
+        if not cache:
             assert hit == 0
             reference = outputs
             continue
@@ -154,18 +164,26 @@ async def verify(command, block, depth):
             "extension": 2 * block,
             "new_guard": block if depth else 2 * block,
         }
-        assert {k: r["cached"] for k, r in results.items()} == expected
+        if not every:
+            # Sparse retention keeps no GDN state at the first boundary until a request finds
+            # its KV cached without one. That request, the MTP fork or the exact boundary
+            # prompt, starts cold and pins the junction for the next.
+            expected["fork" if depth else "exact_boundary"] = 0
+        actual = {k: r["cached"] for k, r in results.items()}
+        assert actual == expected, (every, {k: (actual[k], v) for k, v in expected.items() if actual[k] != v})
         if depth:
             assert sum(stats["mtp"]["proposed_by_depth"]) > 0
     print(
-        f"K={depth}: generated IDs match uncached controls on repeats, forks and concurrent readers.",
+        f"K={depth}: generated IDs match uncached controls on repeats, forks and concurrent readers"
+        " with sparse and all-boundary retention.",
         flush=True,
     )
 
     # With space for one full block per reader, both cold prompts advance in lockstep. The
     # final rows have the same batch geometry after restoring the shared checkpoint.
     pair = [("a", base + [1, 3, 6], 6), ("b", base + [1, 4, 1], 6)]
-    async with worker([*command, "--max-batch-tokens", str(2 * block)], 8) as client:
+    # Every-boundary retention cuts both prompts at the first boundary.
+    async with worker([*command, "--max-batch-tokens", str(2 * block)], True, True) as client:
         cold = await client.generate(pair)
         warm = await client.generate(pair)
         for key in cold:
@@ -176,9 +194,10 @@ async def verify(command, block, depth):
         flush=True,
     )
 
-    # Evict the only checkpoint while two readers still have its KV mapped. Then reserve the
-    # whole two-slot pool with unrelated prompts, forcing cache-only pages back to the free list.
-    async with worker(command, 1) as client:
+    # Leave room for two full-context requests and one boundary of the three GDN groups. Two
+    # readers share the checkpoint, then unrelated prompts reserve the whole two-slot pool and
+    # force cache-only pages of every group back to the free list.
+    async with worker(command, 2 * 8 + 3) as client:
         await client.generate(groups[0])
         paired = [
             ("a", base + [1] * (block + 2), 6),
@@ -190,7 +209,9 @@ async def verify(command, block, depth):
         results = await client.generate(pressure)
         assert all(not row["cached"] for row in results.values())
         stats = await client.stats()
-        assert stats["prefix_cache"]["entries"] == 1 and stats["prefix_cache"]["evictions"] > 0
+        cache = stats["prefix_cache"]
+        assert cache["pool_blocks"] == 2 * 8 + 3 and cache["attention_evictions"] > 0
+        assert all(count > 0 for count in cache["gdn_evictions"]), cache
         assert stats["running"] == stats["waiting"] == 0
         # Rebuild the prefix, fork it, then cancel one reader while the other is decoding.
         await client.generate(groups[0])
@@ -259,8 +280,10 @@ def check_logits(binary, model, block, depth, flash):
     )
     expected = None
     with tempfile.TemporaryDirectory() as directory:
-        for capacity in (0, 8):
-            dump = Path(directory) / str(capacity)
+        # Three KV blocks and both boundaries of the three GDN groups. Sparse retention keeps
+        # only the second boundary, so the branch at the first one starts cold.
+        for cache, every in ((False, False), (3 + 2 * 3, True), (3 + 2 * 3, False)):
+            dump = Path(directory) / f"{cache}-{every}"
             metrics = Path(directory) / "worker.json"
             args = [
                 binary,
@@ -275,8 +298,7 @@ def check_logits(binary, model, block, depth, flash):
                 str(block),
                 "--mtp-k",
                 str(depth),
-                "--prefix-cache",
-                str(capacity),
+                *cache_flags(cache, every),
                 "--dump-logits",
                 str(dump),
                 "--metrics",
@@ -285,9 +307,9 @@ def check_logits(binary, model, block, depth, flash):
             if flash:
                 args.append("--flash-attention")
             subprocess.run(args, input=data, text=True, check=True, stdout=subprocess.DEVNULL)
-            cache = json.loads(metrics.read_text())["trials"][0]["prefix_cache"]
-            assert cache["hits"] == (2 if capacity else 0)
-            assert cache["cached_tokens"] == (3 * block if capacity else 0)
+            stats = json.loads(metrics.read_text())["trials"][0]["prefix_cache"]
+            assert stats["hits"] == (0 if not cache else 2 if every else 1)
+            assert stats["cached_tokens"] == (0 if not cache else 3 * block if every else 2 * block)
             cold, warm, fork = [(dump / f"{i}.f32").read_bytes() for i in (0, 1, 2)]
             assert warm and warm == cold, "a warm repeat changed the teacher-forced logits"
             if expected is None:
@@ -301,7 +323,7 @@ def check_logits(binary, model, block, depth, flash):
 
 
 async def checkpoint_size(cmd):
-    async with worker(cmd, 1) as client:
+    async with worker(cmd, True) as client:
         return client.prefix_block
 
 

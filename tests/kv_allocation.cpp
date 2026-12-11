@@ -6,6 +6,7 @@
 #include <cstring>
 #include <iostream>
 #include <numeric>
+#include <tuple>
 
 static Request request(int id, int prompt, int limit) {
     return {id, std::vector<int>(prompt, 6), {}, limit, 0, 0};
@@ -55,17 +56,27 @@ static void check_startup_memory() {
     const auto available = startup::available_bytes(800, 100, transient);
     assert(available == 500 && startup::available_bytes(50, 40, 20) == 0);
     const startup::PoolLimits limits{100, 10, 5, 2, 1};
-    auto pool = limits.fit(available, 2, 3);
-    assert(pool.slots == 2 && pool.entries == 3 && pool.pages == 30);
-    pool = limits.fit(250, 2, 3);
-    assert(pool.slots == 1 && pool.entries == 1 && pool.pages == 15);
-    bool too_small = false;
-    try {
-        limits.fit(249, 2, 3);
-    } catch (const std::runtime_error&) {
-        too_small = true;
+    auto pool = limits.fit(available, 2, true);
+    assert(pool.slots == 2 && pool.pages == 30);
+    pool = limits.fit(250, 2, true);
+    assert(pool.slots == 1 && pool.pages == 15);
+    // The prefix cache takes the memory beyond two full-context requests; without it the
+    // pool stops there. A block cap applies to both.
+    pool = limits.fit(1000, 2, true);
+    assert(pool.slots == 2 && pool.pages == 80);
+    assert(limits.fit(1000, 2, false).pages == 20);
+    assert(limits.fit(1000, 2, true, 5).pages == 25 && limits.fit(1000, 2, false, 2).pages == 10);
+    const std::tuple<size_t, bool, int> rejected_cases[] = {
+        {249, true, 0}, {1000, true, 2}, {1000, false, 1}};
+    for (auto [bytes, prefix, blocks] : rejected_cases) {
+        bool rejected = false;
+        try {
+            limits.fit(bytes, 2, prefix, blocks);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        assert(rejected);
     }
-    assert(too_small);
 }
 
 static void check_startup_batch() {
@@ -119,7 +130,7 @@ static void check_growth(const Checkpoint& model, bool flash) {
 static void check_free_queue(Checkpoint model, bool flash) {
     model.c.full = {true};
     const int block = flash ? 64 : 16;
-    Engine engine(model, 2, 2 * block, 2 * block, 1, flash, false, 0, 0, 0, 1);
+    Engine engine(model, 2, 2 * block, 2 * block, 1, flash, false, 0, 0, 0, true);
     Scheduler scheduler(engine, 2 * block, 0, 0);
     auto prefix = [&](int tag, int length) {
         auto r = request(tag, length, 1);
@@ -168,7 +179,7 @@ static void check_free_queue(Checkpoint model, bool flash) {
 static void check_request_free_order(Checkpoint model, bool flash) {
     model.c.full = {true};
     const int block = flash ? 64 : 16;
-    Engine engine(model, 1, 2 * block, 3 * block, 1, flash, false, 0, 0, 0, 1);
+    Engine engine(model, 1, 2 * block, 3 * block, 1, flash, false, 0, 0, 0, true);
     Scheduler scheduler(engine, 2 * block, 0, 0);
     scheduler.admit(request(0, 2 * block + 1, 1));
     drain(scheduler, engine, model.c);
@@ -262,8 +273,8 @@ static void check_shared(const Checkpoint& model, bool flash, int depth) {
     const int checkpoint = prefix_checkpoint_tokens(model.c, block / page_size);
     assert(checkpoint == 1088 && gdn_checkpoint_bytes(model.c) == 2146304);
     const int context = 2 * checkpoint + 2 * block;
-    Engine engine(model, 2, context, context, 0.5, flash, false, depth, 0, 0, 1);
-    Scheduler scheduler(engine, context, depth, 0);
+    Engine engine(model, 2, context, context, 0.5, flash, false, depth, 0, 0, true);
+    Scheduler scheduler(engine, context, depth, 0, true);
     scheduler.admit(request(0, 2 * checkpoint + 1, 1));
     drain(scheduler, engine, model.c);
     auto stats = scheduler.prefix_stats();
@@ -310,8 +321,9 @@ static void check_partial_gdn(const Checkpoint& model, bool flash, int depth) {
     const int block = flash ? 64 : 16;
     const int boundary = prefix_checkpoint_tokens(model.c, block / page_size);
     const int context = 2 * boundary + 2 * block;
-    Engine engine(model, 2, context, context, 0.5, flash, false, depth, 0, 0, 2);
-    Scheduler scheduler(engine, context, depth, 0);
+    // Three live blocks and room for two boundaries of the three GDN groups.
+    Engine engine(model, 2, context, context, 0.5, flash, false, depth, 0, 0, true, 9);
+    Scheduler scheduler(engine, context, depth, 0, true);
     scheduler.admit(request(0, 2 * boundary + 1, 1));
     drain(scheduler, engine, model.c);
 
@@ -331,7 +343,7 @@ static void check_partial_gdn(const Checkpoint& model, bool flash, int depth) {
 
 static void check_mtp_guard(const Checkpoint& model, bool flash) {
     const int boundary = prefix_checkpoint_tokens(model.c, flash ? 4 : 1);
-    Engine engine(model, 1, boundary + 1, 3 * boundary, 1, flash, false, 3, 0, 0, 1);
+    Engine engine(model, 1, boundary + 1, 3 * boundary, 1, flash, false, 3, 0, 0, true);
     Scheduler scheduler(engine, boundary + 1, 3, 0);
     for (int i = 0; i < 4; ++i) {
         auto r = request(i, boundary + 1, 1);
@@ -345,10 +357,76 @@ static void check_mtp_guard(const Checkpoint& model, bool flash) {
     assert(stats["entries"] == 1 && stats["evictions"] == 0);
 }
 
+static void check_uncapped(const Checkpoint& model, bool flash) {
+    // Five live blocks and four boundaries of three GDN groups. Without a per-group limit,
+    // the states at every boundary of one prompt stay until the pool needs their blocks.
+    const int boundary = prefix_checkpoint_tokens(model.c, flash ? 4 : 1);
+    Engine engine(model, 1, boundary + 1, 4 * boundary + 2, 1, flash, false, 0, 0, 0, true, 17);
+    Scheduler scheduler(engine, boundary + 1, 0, 0, true);
+    assert(engine.block_count() == 17 && scheduler.prefix_stats()["pool_blocks"] == 17);
+    scheduler.admit(request(0, 4 * boundary + 1, 1));
+    drain(scheduler, engine, model.c);
+    auto stats = scheduler.prefix_stats();
+    assert(stats["entries"] == 4 && stats["attention_blocks"] == 4);
+    assert(stats["gdn_blocks"] == json({4, 4, 4}) && stats["evictions"] == 0);
+    for (int depth = 1; depth <= 4; ++depth) {
+        assert(scheduler.admit(request(depth, depth * boundary + 1, 1)) == depth * boundary);
+        drain(scheduler, engine, model.c);
+    }
+    assert(scheduler.prefix_stats()["evictions"] == 0);
+    // A longer unrelated prompt needs four blocks beyond the one idle tail, which come from
+    // the least recently released cached blocks of any group.
+    auto other = request(5, 4 * boundary + 1, 1);
+    other.prompt.front() = 1;
+    assert(scheduler.admit(std::move(other)) == 0);
+    drain(scheduler, engine, model.c);
+    stats = scheduler.prefix_stats();
+    assert(stats["evictions"] > 0 && scheduler.free_pages() <= engine.pages);
+}
+
+static void check_sparse(const Checkpoint& model, bool flash, int depth) {
+    // The default retention caches KV at every boundary but a GDN state only where a later
+    // request can resume: a resend's deepest boundary, and a junction found at admission.
+    const int boundary = prefix_checkpoint_tokens(model.c, flash ? 4 : 1);
+    const int prompt = 4 * boundary + 1;
+    Engine engine(model, 1, prompt, prompt, 1, flash, false, depth, 0, 0, true, 40);
+    Scheduler scheduler(engine, prompt, depth, 0);
+    assert(scheduler.prefix_stats()["retention"] == "sparse");
+    scheduler.admit(request(0, prompt, 1));
+    // Nothing cuts the prompt before its last boundary.
+    auto first = scheduler.next_batch();
+    assert(int(first.batch.rows.size()) == 4 * boundary);
+    finish(scheduler, engine, model.c, first);
+    drain(scheduler, engine, model.c);
+    auto stats = scheduler.prefix_stats();
+    assert(stats["attention_blocks"] == 4 && stats["gdn_blocks"] == json({1, 1, 1}));
+    assert(stats["entries"] == 1 && stats["evictions"] == 0);
+    // A shorter prompt shares two KV blocks but no GDN state, so it starts cold and pins
+    // the junction. A third prompt with the same two blocks then resumes there.
+    auto branch = [&](int id, int token) {
+        auto r = request(id, 3 * boundary + 1, 1);
+        r.prompt[2 * boundary + 1] = token; // Past the MTP guard token of the second block.
+        return r;
+    };
+    assert(scheduler.admit(branch(1, 1)) == 0);
+    auto cut = scheduler.next_batch();
+    assert(int(cut.batch.rows.size()) == 2 * boundary);
+    finish(scheduler, engine, model.c, cut);
+    drain(scheduler, engine, model.c);
+    stats = scheduler.prefix_stats();
+    assert(stats["attention_blocks"] == 5 && stats["gdn_blocks"] == json({3, 3, 3}));
+    assert(scheduler.admit(branch(2, 2)) == 2 * boundary);
+    drain(scheduler, engine, model.c);
+    // The resend reaches the first prompt's deepest boundary.
+    assert(scheduler.admit(request(3, prompt, 1)) == 4 * boundary);
+    drain(scheduler, engine, model.c);
+    assert(scheduler.prefix_stats()["evictions"] == 0);
+}
+
 static void check_single_type(Checkpoint model, bool full) {
     model.c.full = {full, full};
     const int boundary = prefix_checkpoint_tokens(model.c, 1);
-    Engine engine(model, 1, boundary + 1, 2 * boundary, 1, false, false, 0, 0, 0, 1);
+    Engine engine(model, 1, boundary + 1, 2 * boundary, 1, false, false, 0, 0, 0, true);
     Scheduler scheduler(engine, boundary + 1, 0, 0);
     for (int i = 0; i < 2; ++i) {
         auto r = request(i, boundary + 1, 1);
@@ -398,6 +476,9 @@ int main() {
         check_free_queue(model, flash);
         check_request_free_order(model, flash);
         check_mtp_guard(model, flash);
+        check_uncapped(model, flash);
+        for (int depth : {0, 3})
+            check_sparse(model, flash, depth);
         for (int depth : {0, 3}) {
             check_pressure(model, flash, depth);
             check_shared(model, flash, depth);

@@ -43,17 +43,18 @@ def prompts(seed, lengths):
     return [[rng.randrange(100, 150000) for _ in range(n)] for n in lengths]
 
 
-def regression(args, label, flags, slots, lengths, new_tokens):
+def regression(args, label, flags, slots, lengths, new_tokens, baseline_flags=None):
     reqs = [
         {"id": i, "input_ids": p, "max_new_tokens": new_tokens}
         for i, p in enumerate(prompts(len(lengths) * 7 + slots, lengths))
     ]
     context = max(lengths) + new_tokens + 16
-    common = ["--max-seqs", slots, "--max-context", context, "--max-batch-tokens", 2048, *flags]
+    common = ["--max-seqs", slots, "--max-context", context, "--max-batch-tokens", 2048]
+    old = flags if baseline_flags is None else baseline_flags
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        a, _ = run(args.baseline, args.model, reqs, *common, dump=tmp / "old")
-        b, _ = run(args.binary, args.model, reqs, *common, dump=tmp / "new")
+        a, _ = run(args.baseline, args.model, reqs, *common, *old, dump=tmp / "old")
+        b, _ = run(args.binary, args.model, reqs, *common, *flags, dump=tmp / "new")
         ids = all(a[i]["output_ids"] == b[i]["output_ids"] for i in a)
         logits = all(
             (tmp / "old" / f"{i}.f32").read_bytes() == (tmp / "new" / f"{i}.f32").read_bytes()
@@ -165,12 +166,15 @@ if __name__ == "__main__":
         regression(args, "singleton flash", ["--flash-attention"], 1, lengths, 24)
         regression(args, "batch4 flash", ["--flash-attention"], 4, lengths, 24)
         regression(args, "batch4 flash mtp3", ["--flash-attention", "--mtp-k", 3], 4, lengths, 24)
+        # Baselines before the per-group limit was removed take the limit as a value. They save
+        # a GDN state at every boundary, which cuts prefill chunks there, as `all` does.
         regression(
             args,
-            "batch4 flash prefix16",
-            ["--flash-attention", "--prefix-cache", 16],
+            "batch4 flash prefix",
+            ["--flash-attention", "--prefix-cache", "--prefix-retention", "all"],
             4,
             lengths,
             24,
+            baseline_flags=["--flash-attention", "--prefix-cache", 16],
         )
     preemption(args)

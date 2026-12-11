@@ -94,9 +94,11 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
     return nullptr;
 }
 
-Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min)
+Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min,
+                     bool all_boundaries)
     : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth),
-      prefill_batch_min(prefill_batch_min), slots(engine.slots), groups(1 + engine.gdn_groups),
+      prefill_batch_min(prefill_batch_min), all_boundaries(all_boundaries), slots(engine.slots),
+      groups(1 + engine.gdn_groups),
       pool_size(engine.block_count()), pool(pool_size + 1),
       proposed(std::max(3, mtp_depth)), accepted(proposed.size()), eligible(proposed.size()) {
     std::iota(slots.rbegin(), slots.rend(), 0);
@@ -204,6 +206,7 @@ int Scheduler::start_slot(Sequence& s) {
     const int prompt = s.request.prompt.size();
     const int last = prompt - int(s.generated.empty());
     int limit = std::min(int(s.prefix_keys.size()), last / block);
+    s.junction = 0;
     std::vector<CacheGroup::Iterator> attention, states;
     if (engine.has_attention) {
         for (int i = 0; i < limit; ++i) {
@@ -245,6 +248,10 @@ int Scheduler::start_slot(Sequence& s) {
         }
         break;
     }
+    // Cached KV reaching past the deepest cached GDN state marks a prefix that another request
+    // already shares. Pin its state so the next request with that prefix can resume there.
+    if (s.generated.empty() && limit > s.position / block)
+        s.junction = limit;
     return s.position;
 }
 
@@ -252,7 +259,7 @@ int Scheduler::admit(Request r, int index) {
     auto& s = active.emplace_back();
     s.request = std::move(r);
     s.index = index;
-    if (engine.prefix_entries) {
+    if (engine.prefix_cache) {
         const auto& prompt = s.request.prompt;
         const size_t block = engine.prefix_block_tokens;
         uint64_t hash = 14695981039346656037ULL;
@@ -330,22 +337,41 @@ void Scheduler::resume_waiting() {
     }
 }
 
-void Scheduler::save_prefix(Sequence& s, int lookahead) {
+// Like vLLM's default sparse retention (prefix_cache_retention_interval=0), keep a GDN state only
+// where a later request can resume: the deepest boundary a resend of this prompt reaches, and a
+// junction found at admission. The aligned prompt end is saved after sampling, as before. KV
+// blocks are cached at every boundary either way.
+bool Scheduler::keeps_state(const Sequence& s, int boundary) const {
+    const int replay = (int(s.request.prompt.size()) - 1) / engine.prefix_block_tokens;
+    return all_boundaries || boundary == replay || boundary == s.junction;
+}
+
+// The next prompt position, before the prompt end, at which a GDN state is saved, or 0.
+int Scheduler::next_checkpoint(const Sequence& s) const {
+    const int block = engine.prefix_block_tokens;
+    const int prompt = s.request.prompt.size();
+    for (int boundary = s.position / block + 1; boundary * block < prompt; ++boundary)
+        if (keeps_state(s, boundary))
+            return boundary * block;
+    return 0;
+}
+
+void Scheduler::save_prefix(Sequence& s, int boundary, int lookahead, bool states) {
     const int first = engine.has_attention ? 0 : 1;
-    const int boundary = s.position / engine.prefix_block_tokens - 1;
-    const auto& key = s.prefix_keys[boundary];
+    const int end = states ? int(groups.size()) : 1;
+    const auto& key = s.prefix_keys[--boundary];
     // Hold the matching siblings while filling gaps, including groups later in the loop.
     // Only the attention interval depends on the shifted MTP token.
     const int guard = mtp_depth ? lookahead : -1;
     std::vector<std::optional<CacheGroup::Iterator>> saved(groups.size());
-    for (int g = first; g < int(groups.size()); ++g) {
+    for (int g = first; g < end; ++g) {
         saved[g] = groups[g].find(*key, g == 0 ? guard : -1);
         if (saved[g]) {
             retain_block((*saved[g])->block_id);
             groups[g].touch(*saved[g]);
         }
     }
-    for (int g = first; g < int(groups.size()); ++g) {
+    for (int g = first; g < end; ++g) {
         if (saved[g])
             continue;
         auto& group = groups[g];
@@ -354,13 +380,8 @@ void Scheduler::save_prefix(Sequence& s, int lookahead) {
             id = s.blocks[boundary];
             retain_block(id);
         } else {
-            if (int(group.lru.size()) == engine.prefix_entries) {
-                // Return the expired entry to the unhashed front before allocating.
-                const int oldest = group.lru.front().block_id;
-                retain_block(oldest);
-                evict_block(oldest);
-                release_block(oldest);
-            }
+            // Every idle block, cached or not, sits in the one free queue. Allocation takes
+            // the least recently released one, whichever group it held.
             if (!free_count)
                 continue;
             id = allocate_block();
@@ -413,7 +434,8 @@ json Scheduler::prefix_stats() const {
         }
         entries += complete;
     }
-    return {{"capacity", engine.prefix_entries},
+    return {{"pool_blocks", pool_size},
+            {"retention", all_boundaries ? "all" : "sparse"},
             {"block_tokens", engine.prefix_block_tokens},
             {"entries", entries},
             {"hits", cache_hits},
@@ -507,20 +529,16 @@ ScheduledBatch Scheduler::build_batch() {
             int n = decode ? std::min({1 + int(it->drafts.size()), max_rows - first,
                                        r.limit - int(it->generated.size())})
                            : std::min(max_rows - first, end - it->position);
-            int checkpoint = 0;
-            if (it->generated.empty() && engine.prefix_entries) {
-                const int block = engine.prefix_block_tokens;
-                const int distance = block - it->position % block;
-                if (distance < prompt - it->position) {
-                    checkpoint = it->position + distance;
-                    n = std::min(n, distance);
-                }
-            }
+            // A chunk stops where a GDN state is saved. KV blocks it crosses are cached after it.
+            const bool caching = it->generated.empty() && engine.prefix_cache && !decode;
+            if (caching)
+                if (const int checkpoint = next_checkpoint(*it))
+                    n = std::min(n, checkpoint - it->position);
             n = map_rows(*it, it->position, n);
             if (!n)
                 continue;
-            if (it->position + n == checkpoint)
-                step.checkpoints.push_back(it);
+            if (caching)
+                step.prefills.emplace_back(it, it->position);
             // Each slot has two journal ranges. Replay the accepted prefix from the previous
             // step while writing tentative updates to the other range. If the request does not
             // fit in this step, its journal is kept until it is scheduled again.
@@ -562,16 +580,21 @@ ScheduledBatch Scheduler::build_batch() {
 void Scheduler::finish_step(ScheduledBatch& step, std::vector<int>& tokens,
                             std::vector<float>* logits, const Config& c, bool ignore_eos) {
     finish_mtp(step, tokens, logits, c, ignore_eos);
-    for (auto it : step.checkpoints)
-        save_prefix(*it, it->request.prompt[it->position]);
-    if (engine.prefix_entries) {
+    const int block = engine.prefix_block_tokens;
+    for (auto [it, start] : step.prefills) {
+        const auto& prompt = it->request.prompt;
+        for (int b = start / block + 1; b * block <= it->position && b * block < int(prompt.size());
+             ++b)
+            save_prefix(*it, b, prompt[b * block],
+                        b * block == it->position && keeps_state(*it, b));
+    }
+    if (engine.prefix_cache) {
         // An aligned end is also reusable by longer prompts. The draft head paired the last
         // target hidden row with the first sampled token, which becomes its lookahead guard.
-        const int block = engine.prefix_block_tokens;
         for (size_t i = 0; i < step.sampled.size(); ++i) {
             auto& s = *step.sampled[i];
             if (s.generated.empty() && s.position % block == 0)
-                save_prefix(s, tokens[i]);
+                save_prefix(s, s.position / block, tokens[i], true);
         }
     }
 }
@@ -624,8 +647,13 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
         int out_index = int(it->generated.size()) + emitted;
         int depth = std::min(mtp_depth, r.limit - out_index - 1);
         const bool propose = !eos && depth > 0 && r.teacher.empty();
-        const bool cache_draft_kv = engine.prefix_entries && !decode &&
-                                    (!emitted || it->position % engine.prefix_block_tokens == 0);
+        // Cached KV blocks include the draft head's rows. The last prompt chunk crosses a
+        // block boundary when sparse retention does not cut it there.
+        const int block = engine.prefix_block_tokens;
+        const bool cache_draft_kv =
+            engine.prefix_cache && !decode &&
+            (!emitted || it->position % block == 0 ||
+             (s.position + s.length - 1) / block > s.position / block);
         if (propose || cache_draft_kv) {
             // Pair each confirmed hidden h[t] with the *next* real token. This also fills
             // the draft head's own KV cache across partial and mixed prompt batches.

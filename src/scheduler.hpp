@@ -12,13 +12,15 @@ constexpr int max_mtp_depth = 8;
 struct Options {
     fs::path model, input, metrics, dump;
     int max_waiting = 128, mtp_depth = 0, cuda_graphs = 256, mixed_graph_buckets = 0,
-        prefix_entries = 0;
+        kv_blocks = 0;
     int seqs = 0; // An omitted slot limit is resolved after the attention and profiling flags.
     int rows = 2048, context = 4096, repeat = 1, prefill_batch_min = 0;
     double fraction = .94;
     float temperature = 0;
     uint64_t seed = 0;
-    bool serve = false, longest_output_first = false;
+    bool serve = false, longest_output_first = false, prefix_cache = false;
+    // Save GDN states at every prompt boundary, not only where a later request can resume.
+    bool all_boundaries = false;
     bool inspect = false, ignore_eos = false, warmup = false, profile_moe = false,
          exact_tiles = false, profile_phases = false, flash_attention = false, recurrent_delta = false;
 };
@@ -56,6 +58,8 @@ struct Sequence {
     std::vector<int> drafts;
     int accepted_journal = -1, accepted_drafts = 0;
     int replay_until = 0;
+    // Boundary, in blocks, where cached KV outran the cached GDN states at admission.
+    int junction = 0;
     std::vector<std::shared_ptr<const PrefixKey>> prefix_keys;
     int prefill_end() const;
     int input_at(int position) const;
@@ -65,12 +69,15 @@ struct Sequence {
 using SequenceIterator = std::list<Sequence>::iterator;
 struct ScheduledBatch {
     Batch batch;
-    std::vector<SequenceIterator> sampled, owners, checkpoints;
+    std::vector<SequenceIterator> sampled, owners;
+    // Prompt chunks and the positions they started from, whose full blocks become cacheable.
+    std::vector<std::pair<SequenceIterator, int>> prefills;
 };
 
 class Scheduler {
     Engine& engine;
     int max_rows, mtp_depth, prefill_batch_min;
+    bool all_boundaries;
     int deferred_prefill_steps = 0;
     std::vector<int> slots;
     struct CacheBlock {
@@ -111,7 +118,9 @@ class Scheduler {
     void resume_waiting();
     void preempt_youngest();
     ScheduledBatch build_batch();
-    void save_prefix(Sequence&, int lookahead);
+    bool keeps_state(const Sequence&, int boundary) const;
+    int next_checkpoint(const Sequence&) const;
+    void save_prefix(Sequence&, int boundary, int lookahead, bool states);
     void finish_mtp(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
                     const Config&, bool ignore_eos);
 
@@ -119,7 +128,8 @@ public:
     std::vector<long long> proposed, accepted, eligible;
     long long verification_rounds = 0;
     long long preemptions = 0, recomputed_tokens = 0;
-    Scheduler(Engine&, int max_rows, int mtp_depth, int prefill_batch_min);
+    Scheduler(Engine&, int max_rows, int mtp_depth, int prefill_batch_min,
+              bool all_boundaries = false);
     void finish_step(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
                      const Config&, bool ignore_eos);
     json prefix_stats() const;
