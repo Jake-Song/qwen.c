@@ -53,9 +53,10 @@ def sse(data):
 class Completion(Response):
     """Watch disconnects throughout tokenization, admission, prefill and response writes."""
 
-    def __init__(self, body, worker, tokenizer):
+    def __init__(self, body, worker, tokenizer, *, coalesce=False):
         super().__init__()
         self.chat = body
+        self.coalesce = coalesce
         self.worker = worker
         self.tokenizer = tokenizer
 
@@ -103,6 +104,10 @@ class Completion(Response):
             )
         except (ValueError, TemplateError) as exc:
             raise ServiceError(str(exc), "invalid_request", 400) from exc
+        return await self.prepare_ids(job, ids)
+
+    async def prepare_ids(self, job, ids):
+        body = self.chat
         available = self.worker.max_context - len(ids)
         limit = (
             body.max_completion_tokens
@@ -185,12 +190,20 @@ class Completion(Response):
 
         output_ids = []
         emitted_chars = 0
+        pending = ""
         yield chunk({"role": "assistant", "content": ""})
         try:
             async for event in self.events(job):
                 if event["type"] == "token":
                     output_ids.append(event["token"])
                     piece = decoder.step(self.tokenizer.backend_tokenizer, event["token"])
+                    if self.coalesce:
+                        # Only merge already queued pieces. The final decode below also
+                        # flushes pending text if the next event is a finish.
+                        pending += piece or ""
+                        if not job.events.empty():
+                            continue
+                        piece, pending = pending, ""
                     if piece:
                         emitted_chars += len(piece)
                         yield chunk({"content": piece})
@@ -206,7 +219,9 @@ class Completion(Response):
                             {
                                 **header,
                                 "choices": [],
-                                "usage": self.usage(prompt_length, len(output_ids), job.cached_tokens),
+                                "usage": self.usage(
+                                    prompt_length, len(output_ids), job.cached_tokens
+                                ),
                             }
                         )
         except ServiceError as error:
@@ -223,9 +238,20 @@ async def watch_loop_lag(histogram, interval=0.05):
         histogram.observe(max(0.0, loop.time() - expected))
 
 
-def create_app(model_name, worker_command, tokenizer_factory, *, max_pending=256, stream_buffer=64):
+def create_app(
+    model_name,
+    worker_command,
+    tokenizer_factory,
+    *,
+    max_pending=256,
+    stream_buffer=64,
+    dispatch_batch=1,
+    sse_coalesce=False,
+):
     metrics = Metrics()
-    worker = Worker(worker_command, max_pending, stream_buffer, metrics)
+    worker = Worker(
+        worker_command, max_pending, stream_buffer, metrics, dispatch_batch=dispatch_batch
+    )
 
     @asynccontextmanager
     async def lifespan(app):
@@ -242,6 +268,7 @@ def create_app(model_name, worker_command, tokenizer_factory, *, max_pending=256
 
     app = FastAPI(lifespan=lifespan)
     app.state.worker = worker
+    app.state.sse_coalesce = sse_coalesce
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
@@ -293,6 +320,6 @@ def create_app(model_name, worker_command, tokenizer_factory, *, max_pending=256
             return error_response(
                 ServiceError("stream_options requires stream=true", "invalid_request", 400)
             )
-        return Completion(body, worker, app.state.tokenizer)
+        return Completion(body, worker, app.state.tokenizer, coalesce=app.state.sse_coalesce)
 
     return app

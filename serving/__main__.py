@@ -32,9 +32,22 @@ def main():
         default=64,
         help="maximum unread output tokens per request",
     )
+    parser.add_argument(
+        "--dispatch-batch",
+        type=positive,
+        default=1,
+        help="yield to other tasks after at most this many worker events",
+    )
+    parser.add_argument(
+        "--sse-coalesce",
+        action="store_true",
+        help="merge text already queued for the same request into one SSE event",
+    )
     argv = sys.argv[1:]
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
+    if args.dispatch_batch > args.stream_buffer:
+        parser.error("--dispatch-batch must not exceed --stream-buffer")
     worker_command = [args.binary, *argv[split + 1 :], "--model", args.model, "--serve"]
 
     def tokenizer():
@@ -46,6 +59,8 @@ def main():
         tokenizer,
         max_pending=args.max_pending,
         stream_buffer=args.stream_buffer,
+        dispatch_batch=args.dispatch_batch,
+        sse_coalesce=args.sse_coalesce,
     )
     uvicorn.run(app, host=args.host, port=args.port)
 

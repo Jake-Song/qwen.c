@@ -44,7 +44,10 @@ class Generation:
 
 
 class Worker:
-    def __init__(self, command, max_pending, stream_buffer, metrics):
+    def __init__(self, command, max_pending, stream_buffer, metrics, *, dispatch_batch=1):
+        if not 1 <= dispatch_batch <= stream_buffer:
+            raise ValueError("dispatch batch must be between one and the stream buffer size")
+        self.dispatch_batch = dispatch_batch
         if max_pending < 1 or stream_buffer < 1:
             raise ValueError("request and stream limits must be positive")
         self.command = command
@@ -191,10 +194,14 @@ class Worker:
 
     async def _read(self):
         try:
+            dispatched = 0
             while line := await self.process.stdout.readline():
                 self._dispatch(json.loads(line))
                 # readline may repeatedly complete inline on a burst from a fast worker.
-                await asyncio.sleep(0)
+                dispatched += 1
+                if dispatched >= self.dispatch_batch:
+                    dispatched = 0
+                    await asyncio.sleep(0)
         except Exception:
             logger.exception("model worker protocol failed")
             if self.process.returncode is None:

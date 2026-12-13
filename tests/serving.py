@@ -423,6 +423,40 @@ async def check_http_cache(command):
             assert b'qwen_worker_prefix_cache_blocks{group="' + group + b'"} 1.0' in metrics
 
 
+async def check_coalescing(command):
+    from serving.app import ChatRequest, Completion, create_app
+    from serving.worker import Generation
+
+    body = ChatRequest(
+        model="fixture", messages=[{"role": "user", "content": "short"}],
+        stream=True, stream_options={"include_usage": True}, max_tokens=8,
+    )
+    app = create_app("fixture", command, tokenizer_fixture, dispatch_batch=16, sse_coalesce=True)
+    async with app.router.lifespan_context(app):
+        assert app.state.worker.dispatch_batch == 16
+        status, raw = await request(app, "/v1/chat/completions", body.model_dump())
+        assert status == 200 and sse_data(raw)[-1] == "[DONE]"
+        # Put a split UTF-8 character and ordinary pieces in a single burst, with finish
+        # already queued. A live worker alone cannot guarantee those arrival boundaries.
+        for merge in [False, True]:
+            job = Generation(16)
+            completion = Completion(body, app.state.worker, app.state.tokenizer, coalesce=merge)
+            events = completion.stream(job, {}, 1)
+            await anext(events)  # role
+            job.events.put_nowait({"type": "token", "token": 6})
+            first = await asyncio.wait_for(anext(events), timeout=1)
+            assert json.loads(first[6:])["choices"][0]["delta"]["content"] == "long"
+            for token in (2, 3, 4, 6, 6):
+                job.events.put_nowait({"type": "token", "token": token})
+            job.events.put_nowait({"type": "finish", "reason": "length"})
+            chunks = [item async for item in events]
+            assert chunks[-1] == "data: [DONE]\n\n"
+            assert json.loads(chunks[-2][6:])["usage"]["completion_tokens"] == 6
+            assert json.loads(chunks[-3][6:])["choices"][0]["finish_reason"] == "length"
+            pieces = [json.loads(item[6:])["choices"][0]["delta"]["content"] for item in chunks[:-3]]
+            assert pieces == (["한longlong"] if merge else ["한", "long", "long"]), pieces
+
+
 async def check_http(command):
     from serving.app import create_app
 
@@ -588,6 +622,7 @@ def main():
 
             sys.path.insert(0, str(ROOT))
             asyncio.run(check_http(command))
+            asyncio.run(check_coalescing(command))
             asyncio.run(check_http_cache(command))
             print("HTTP serving checks passed")
     if args.gpu_model:
