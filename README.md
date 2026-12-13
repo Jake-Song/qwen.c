@@ -76,6 +76,8 @@ python -m serving --model model --served-model-name qwen35 --port 8000 -- \
   --flash-attention --max-batch-tokens 2048 --max-waiting 128
 ```
 
+`--` 앞에 `--dispatch-batch 16 --sse-coalesce`를 주면 워커 이벤트를 최대 16개 처리한 뒤 다른 작업에 실행 기회를 주고, 같은 요청에 이미 도착한 텍스트를 한 SSE 이벤트로 묶습니다. 새 토큰을 기다리지는 않습니다. 기본값은 이벤트 한 개씩 처리하고 병합을 끈 상태입니다. 배치 크기는 `--stream-buffer` 이하여야 합니다. [CPU 실험과 측정 범위](experiments/s7-s9-cpu/README.md)
+
 요청 예시(기본 주소 `127.0.0.1:8000`):
 
 ```sh

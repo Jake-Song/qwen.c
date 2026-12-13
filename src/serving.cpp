@@ -206,6 +206,10 @@ public:
         auto admit_start = Clock::now();
         admit_waiting();
         auto flush_start = Clock::now();
+#ifdef QWEN_CPU_STREAM_PROBE
+        // A trailing marker measures how long the receiver takes to drain this step.
+        emit({{"type", "step"}, {"t", seconds(Clock::time_point{}, flush_start)}});
+#endif
         std::cout.flush();
         counters.output_seconds +=
             seconds(output_start, admit_start) + seconds(flush_start, Clock::now());
