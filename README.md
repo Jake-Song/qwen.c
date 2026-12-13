@@ -138,6 +138,8 @@ print(data["choices"][0]["message"]["content"])
 
 ### Pi 코딩 벤치마크
 
+[GDN 상태를 선택적으로 저장하는 버전의 A100 측정](benchmarks/vast-a100-pi-coding-sparse.md)에서 동시 4세션의 출력 처리량은 MTP K=0일 때 qwen.c 262.80, vLLM 234.07 tok/s였고, K=3일 때 각각 368.95, 317.31 tok/s였습니다. 두 엔진 모두 각 설정에서 158건을 전부 완료했습니다.
+
 접두사 캐시 도입 전의 qwen.c와 vLLM을 비교하기 위해 Pi 코딩 에이전트가 SWE-smith 오류 수정 과제 8개에서 만든 요청 79개를 Vast.ai A100 SXM4 80GB에서 재생했습니다. qwen.c와 vLLM의 MTP 끔·켬을 비교하고, 단일 요청·동시 4세션·96요청 버스트에서 출력 처리량, TTFT, ITL, HTTP 및 스트림 내부의 거절 코드를 측정했습니다. [측정 결과와 재현 방법](benchmarks/a100-pi-coding.md) · [코딩 입력](benchmarks/pi-coding-inputs.tar.gz)
 
 같은 Pi 입력으로 prefix 캐시를 켠 실험과 KV 블록을 필요할 때 할당하는 실험도 재생했습니다. [Prefix 캐시 실험](benchmarks/a100-pi-coding-prefix-on.md) · [KV 지연 할당 실험](benchmarks/vast-a100-pi-coding-lazy-kv.md)

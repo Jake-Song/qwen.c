@@ -10,7 +10,9 @@
 
 ### 0.1 기준선 갱신: HEAD 재측정(R-base)을 먼저 한다
 
-§5의 수치(`67.2%` vs `79.5%`, `-15.1%` → `-2.4%`)는 지연 할당 측정(`31567dd`, [보고서](../benchmarks/vast-a100-pi-coding-lazy-kv.md))에서 나왔습니다. 그 뒤 공용 캐시 풀 측정(`3004080`, [집계](../benchmarks/a100-pi-coding-shared-pool.json))이 있었습니다. 이어진 P0~P5 커널 최적화로 qwen.c는 S1 9개 케이스 전부에서 vLLM보다 빨라졌습니다(예: 디코드 B=1 `5.81` vs `6.43 ms`, B=80 `23.84` vs `25.56 ms`). P0~P5 이후의 Pi·HTTP 측정은 아직 없습니다.
+§5의 수치(`67.2%` vs `79.5%`, `-15.1%` → `-2.4%`)는 지연 할당 측정(`31567dd`, [보고서](../benchmarks/vast-a100-pi-coding-lazy-kv.md))에서 나왔습니다. 그 뒤 공용 캐시 풀 측정(`3004080`, [집계](../benchmarks/a100-pi-coding-shared-pool.json))이 있었습니다. 이어진 P0~P5 커널 최적화로 qwen.c는 S1 9개 케이스 전부에서 vLLM보다 빨라졌습니다. 디코드 B=1에서는 `5.81` vs `6.43 ms`, B=80에서는 `23.84` vs `25.56 ms`였습니다.
+
+P0~P5와 캐시 정책 변경을 적용한 [`20a7e0b`의 Pi 재측정](../benchmarks/vast-a100-pi-coding-sparse.md)에서 qwen.c는 동시 4세션 네 번 모두 Phase 0 예측과 같은 470,016토큰을 재사용했습니다. 이 측정은 기본 풀 크기와 sparse 정책으로 `serial`, `sessions4`, `burst96`을 실행했습니다. 아래 R-base의 상한 16 대조군과 `burst32-fixed`는 별도 측정이 필요합니다.
 
 공용 풀 측정의 Pi 결과(A100-SXM4-80GB, 2회 합산)입니다. 채택률은 채택된 초안 토큰 수를 제안한 초안 토큰 수로 나눈 값입니다.
 
