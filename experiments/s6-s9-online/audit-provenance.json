@@ -1,0 +1,279 @@
+{
+  "config/cache.py": {
+    "sha256": "6424e6268eb6f12a7b213942f6b0f1a28c3bdeb54ddfc75679ffafb89660e6b9",
+    "blob": "1938b8ad6ff941b4dfee0f4f84ae01735d41ab2c",
+    "in_local_history": false,
+    "revision": "",
+    "lines": [
+      216,
+      267,
+      310,
+      314,
+      332,
+      386
+    ]
+  },
+  "config/vllm.py": {
+    "sha256": "d1bbad8d631ad301d32b8b7fe85128124fe8ab2b63bb831c66c0685696098fdc",
+    "blob": "c7990e79b5f32f9fb97aa53d092f1f80d2d4af91",
+    "in_local_history": false,
+    "revision": "",
+    "lines": [
+      3546,
+      3598,
+      3618,
+      3645,
+      3670
+    ]
+  },
+  "model_executor/models/qwen3_5.py": {
+    "sha256": "f9f370f7b4988bd917c1dad4a4d6939e74c5fe4f5b7cea9cedfcf4c2a5637afe",
+    "blob": "6e370f180da5d7d2f5a3aa9f8e3f6d1869b0ee5f",
+    "in_local_history": true,
+    "revision": "af4db2a675",
+    "lines": [
+      471,
+      701
+    ]
+  },
+  "model_executor/models/qwen3_5_mtp.py": {
+    "sha256": "10868ab446c1e44828f8db3c729be592fdce5a51a0b447caca413a552081d6e5",
+    "blob": "b6b2c3851c916c67deafd6442df32ded2541aea3",
+    "in_local_history": true,
+    "revision": "dd5f5eebd7",
+    "lines": [
+      84,
+      121,
+      123
+    ]
+  },
+  "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py": {
+    "sha256": "d53ac30cc179e5e37653be7f658e85504fe1401415be0c18dafbfaa5247ba41a",
+    "blob": "9d313ad672a46946c7e43a41f44ed25d7efc265c",
+    "in_local_history": true,
+    "revision": "8bb1147817",
+    "lines": [
+      684,
+      891,
+      944,
+      1553,
+      1864,
+      2343,
+      2344,
+      2381,
+      2383,
+      2384
+    ]
+  },
+  "model_executor/layers/mamba/abstract.py": {
+    "sha256": "b0151395f9600e23818abd470098f5415a7490d3c402cd50b825b32a63bc3d59",
+    "blob": "387d23bc7a4c5ce1b99dd3dc119e05374d2a91e5",
+    "in_local_history": true,
+    "revision": "750cad1973",
+    "lines": [
+      94,
+      96,
+      97
+    ]
+  },
+  "v1/core/block_pool.py": {
+    "sha256": "f4cf43b3d84a701659a90a1f256343109d84a2f97484b6dfc956ecfdbaf5b5b8",
+    "blob": "3db1a82ca19875ad7822a19f8666e77ed82004ef",
+    "in_local_history": true,
+    "revision": "518c624a1c",
+    "lines": [
+      164,
+      871,
+      920,
+      923
+    ]
+  },
+  "v1/core/single_type_kv_cache_manager.py": {
+    "sha256": "a1266bb386044c6b8d60930a549115448339e43ecba188e1d431eb1d535cfa53",
+    "blob": "de7736a4839d2503e09e1fbba86c3ebf45d8be9a",
+    "in_local_history": true,
+    "revision": "0f01fd2b04",
+    "lines": [
+      1433,
+      1440,
+      1450,
+      1616,
+      1718,
+      1806,
+      1810,
+      1947
+    ]
+  },
+  "v1/core/kv_cache_planning.py": {
+    "sha256": "d2640a9172cd03eb1b1b904877481f57f4b0070967f11f064ed8e2529381ef3b",
+    "blob": "f1e4e78d155a0bbaa4f184c4180f5d7fae46162c",
+    "in_local_history": false,
+    "revision": "",
+    "lines": [
+      568,
+      570,
+      578,
+      581,
+      588
+    ]
+  },
+  "v1/kv_cache_interface.py": {
+    "sha256": "72908b0288d03279f0df62c19c89002fd35a578b8841928e217139dd8cba2fec",
+    "blob": "9e8d3373015db81f3e75530d21f20501f0398ef2",
+    "in_local_history": true,
+    "revision": "aac1b2a4f3",
+    "lines": [
+      1129,
+      1174
+    ]
+  },
+  "v1/core/kv_cache_manager.py": {
+    "sha256": "ab6a4345311227a6ba86a19de74a7de7b8ec78a389762b02e2148ccc9e9a99bd",
+    "blob": "3fb3e3df09a5b2f1a4694a12849c6b513971c1cb",
+    "in_local_history": true,
+    "revision": "518c624a1c",
+    "lines": [
+      106,
+      246,
+      490,
+      568,
+      569,
+      605,
+      609
+    ]
+  },
+  "v1/core/sched/scheduler.py": {
+    "sha256": "8f5bd5d0a4ee344d23466fdb842716042673f6c9a081d5c80bae565a9d514b41",
+    "blob": "3dd7aa3d00da0390a318b951df3be43edbde54d1",
+    "in_local_history": true,
+    "revision": "aac1b2a4f3",
+    "lines": [
+      129,
+      130,
+      135,
+      930,
+      998,
+      1497,
+      1516,
+      1706,
+      3051,
+      3424
+    ]
+  },
+  "v1/worker/extensible_kv_cache.py": {
+    "sha256": "d91d6cee59278c57c191c934356ad9e249422a639683d50814a0a93bf246524d",
+    "blob": "df7645f14478f48b18b23e0a24bb687893d67564",
+    "in_local_history": false,
+    "revision": "",
+    "lines": [
+      205,
+      239,
+      315,
+      373,
+      444,
+      502,
+      535,
+      682,
+      694
+    ]
+  },
+  "v1/core/kv_cache_utils.py": {
+    "sha256": "f39250b18c59aeafa8f53d6be0e589ab704e6bc9023f073d4fba7718c915cb5f",
+    "blob": "8cec22a6d81a90dd7e0430810e160fba859f9a45",
+    "in_local_history": true,
+    "revision": "518c624a1c",
+    "lines": [
+      1082,
+      1146,
+      1161,
+      1163,
+      1170
+    ]
+  },
+  "v1/attention/backends/gdn_attn.py": {
+    "sha256": "09abe3f04db0b8e422daa4ef7d15eb6c1347fca75c9988309bb32f6cbbf87183",
+    "blob": "6f7196be5d7ffe52eec4e227bbd061b28833f1cf",
+    "in_local_history": true,
+    "revision": "aac1b2a4f3",
+    "lines": [
+      212,
+      221,
+      236,
+      241,
+      406,
+      450,
+      463,
+      464,
+      484,
+      485,
+      487,
+      774,
+      776
+    ]
+  },
+  "v1/worker/gpu/model_states/mamba_hybrid.py": {
+    "sha256": "b75dc1b01556483171eb7fab50b3293d9b81917652cc19937b6cc7424757fd85",
+    "blob": "c0205c7c0b0f1ca6620e6e176a4ea0a55d4bc334",
+    "in_local_history": true,
+    "revision": "aac1b2a4f3",
+    "lines": [
+      90,
+      401,
+      499,
+      500,
+      513
+    ]
+  },
+  "third_party/flash_linear_attention/ops/fused_sigmoid_gating.py": {
+    "sha256": "000ab8996af9788fdb8843a6a3b91833e7a14c8acc0e1ea073a536330f64cb6f",
+    "blob": "7e0c7e05cab13870f787ee5dae06274f0a5872ba",
+    "in_local_history": true,
+    "revision": "626c90b2d5",
+    "lines": [
+      106,
+      110,
+      160,
+      166,
+      170
+    ]
+  },
+  "model_executor/layers/mamba/ops/causal_conv1d.py": {
+    "sha256": "e0561add6ebfe68827dfe3c1506e9960d1427d86a74f7dd52528c5f48d6db7e8",
+    "blob": "d440fd07bc43a34a4b365dbd08a753dd58a3b01e",
+    "in_local_history": true,
+    "revision": "690364833e",
+    "lines": [
+      871
+    ]
+  },
+  "model_executor/layers/mamba/mamba_utils.py": {
+    "sha256": "c117c618fa331d6299ea07839b2f3aec8c295b143488e997547528b7be51e740",
+    "blob": "26a3ee785fb86314c3b66e989e7ea28728dddff9",
+    "in_local_history": true,
+    "revision": "750cad1973",
+    "lines": [
+      187,
+      203,
+      212,
+      229,
+      245,
+      262,
+      265,
+      288,
+      293,
+      312,
+      324,
+      355
+    ]
+  },
+  "_version.py": {
+    "sha256": "b5773f66069824a6796cc4b8ceb4894510c8cc3de202e8e2a9921cf1c81c5bb5",
+    "blob": "f55d1242d3a5a27b9500c0cc640b00df8762bd49",
+    "in_local_history": false,
+    "revision": "",
+    "lines": [
+      21,
+      24
+    ]
+  }
+}
