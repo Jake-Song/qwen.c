@@ -85,9 +85,11 @@ class ToolCompletion(Completion):
         decoder = DecodeStream(skip_special_tokens=True)
         generated, text = [], ""
         tool_call = False
+        pending_ids, pending_text = [], ""
         try:
             async for event in self.events(job):
-                if event["type"] == "token":
+                is_token = event["type"] == "token"
+                if is_token:
                     token = event["token"]
                     piece = decoder.step(self.tokenizer.backend_tokenizer, token) or ""
                     # The streaming parser accepts a delta of token IDs. Keep the same boundaries
@@ -106,8 +108,22 @@ class ToolCompletion(Completion):
                     text = current
                     if delta:
                         tool_call |= bool(delta.tool_calls)
-                    if delta or request.return_token_ids:
-                        yield chunk(delta.model_dump(exclude_none=True) if delta else {}, [token])
+                    data = delta.model_dump(exclude_none=True) if delta else {}
+                    # Keep parser input token-by-token. Only coalesce queued plain text
+                    # and its IDs, never combine tool calls or cross a tool boundary.
+                    merge = self.coalesce and data.keys() <= {"content"}
+                    if merge:
+                        pending_ids.append(token)
+                        pending_text += data.get("content", "")
+                        if not job.events.empty():
+                            continue
+                if pending_ids:
+                    if pending_text or request.return_token_ids:
+                        yield chunk({"content": pending_text} if pending_text else {}, pending_ids)
+                    pending_ids, pending_text = [], ""
+                if is_token:
+                    if not merge and (delta or request.return_token_ids):
+                        yield chunk(data, [token])
                 else:
                     last = parser.finish_streaming()
                     if last:
@@ -136,6 +152,8 @@ def main():
     cli.add_argument("--binary", required=True)
     cli.add_argument("--port", type=int, default=8000)
     cli.add_argument("--max-pending", type=int, default=32)
+    cli.add_argument("--dispatch-batch", type=int, default=1)
+    cli.add_argument("--sse-coalesce", action="store_true")
     cli.add_argument("worker", nargs=argparse.REMAINDER)
     args = cli.parse_args()
     worker_args = args.worker[1:] if args.worker[:1] == ["--"] else args.worker
@@ -145,13 +163,17 @@ def main():
         lambda: AutoTokenizer.from_pretrained(args.model, local_files_only=True),
         max_pending=args.max_pending,
         stream_buffer=256,
+        dispatch_batch=args.dispatch_batch,
+        sse_coalesce=args.sse_coalesce,
     )
 
     @app.post("/pi/v1/chat/completions")
     async def complete(body: dict):
         if body.get("model") != "qwen35":
             return error_response(ServiceError("unknown model", "model_not_found", 404))
-        return ToolCompletion(body, app.state.worker, app.state.tokenizer)
+        return ToolCompletion(
+            body, app.state.worker, app.state.tokenizer, coalesce=app.state.sse_coalesce
+        )
 
     uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
 

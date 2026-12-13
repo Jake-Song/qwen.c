@@ -140,6 +140,8 @@ print(data["choices"][0]["message"]["content"])
 
 ### Pi 코딩 벤치마크
 
+`bash tools/pi_coding/serve.sh qwen 3 "$MODEL" --optimized`는 Pi 전용 경로 `/pi/v1/chat/completions`에서 prefix 캐시와 `--dispatch-batch 16 --sse-coalesce`를 함께 사용합니다. 도구 파서는 토큰을 하나씩 처리합니다. 이미 도착한 일반 텍스트와 토큰 ID만 묶고 도구 호출은 따로 보냅니다. 같은 GPU에서 서버를 교체해 `bash tools/pi_coding/serve.sh vllm 3 "$MODEL"`과 비교합니다. vLLM은 기존 설정에서 prefix 캐시를 사용합니다. 두 명령에서 `3`을 `0`으로 바꾸면 MTP가 꺼집니다. 캐시가 다음 측정에 영향을 주지 않도록 부하와 회차마다 서버를 새로 시작합니다.
+
 [GDN 상태를 선택적으로 저장하는 버전의 A100 측정](benchmarks/vast-a100-pi-coding-sparse.md)에서 동시 4세션의 출력 처리량은 MTP K=0일 때 qwen.c 262.80, vLLM 234.07 tok/s였고, K=3일 때 각각 368.95, 317.31 tok/s였습니다. 두 엔진 모두 각 설정에서 158건을 전부 완료했습니다.
 
 접두사 캐시 도입 전의 qwen.c와 vLLM을 비교하기 위해 Pi 코딩 에이전트가 SWE-smith 오류 수정 과제 8개에서 만든 요청 79개를 Vast.ai A100 SXM4 80GB에서 재생했습니다. qwen.c와 vLLM의 MTP 끔·켬을 비교하고, 단일 요청·동시 4세션·96요청 버스트에서 출력 처리량, TTFT, ITL, HTTP 및 스트림 내부의 거절 코드를 측정했습니다. [측정 결과와 재현 방법](benchmarks/a100-pi-coding.md) · [코딩 입력](benchmarks/pi-coding-inputs.tar.gz)

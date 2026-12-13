@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Start one of the Pi benchmark endpoints. Run from a shell with CUDA and vLLM 0.34.0.
 set -euo pipefail
-if [[ $# != 3 || ! $1 =~ ^(qwen|vllm)$ || ! $2 =~ ^(0|3)$ ]]; then
-    echo "usage: bash serve.sh {qwen|vllm} {0|3} MODEL_DIRECTORY" >&2
+if [[ $# != 3 && ( $# != 4 || ${4:-} != --optimized ) || ! $1 =~ ^(qwen|vllm)$ || ! $2 =~ ^(0|3)$ ]]; then
+    echo "usage: bash serve.sh {qwen|vllm} {0|3} MODEL_DIRECTORY [--optimized]" >&2
     exit 2
 fi
 engine=$1
@@ -14,9 +14,15 @@ python=${PYTHON:-python3}
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4
 export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
 if [[ $engine == qwen ]]; then
+    api=()
+    worker=()
+    if [[ ${4:-} == --optimized ]]; then
+        api=(--dispatch-batch 16 --sse-coalesce)
+        worker=(--prefix-cache)
+    fi
     exec "$python" "$directory/qwen_server.py" --model "$model" --binary "$repo/qwen35" \
-        --max-pending 32 -- --flash-attention --mtp-k "$drafts" --max-seqs 8 --max-context 32768 \
-        --max-batch-tokens 2048 --memory-fraction 0.96 --cuda-graphs 32 --max-waiting 32
+        --max-pending 32 "${api[@]}" -- --flash-attention --mtp-k "$drafts" --max-seqs 8 --max-context 32768 \
+        --max-batch-tokens 2048 --memory-fraction 0.96 --cuda-graphs 32 --max-waiting 32 "${worker[@]}"
 fi
 # Use the vLLM helpers archived with the original Pi run.
 helpers=$(mktemp -d)
