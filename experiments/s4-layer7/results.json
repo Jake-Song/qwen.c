@@ -1,0 +1,5393 @@
+{
+  "gpu": "NVIDIA A100-SXM4-80GB, 81920 MiB, 400.00 W, 400.00 W, 620.70.06",
+  "pi_serial_lengths": [
+    1812,
+    11321,
+    1752,
+    12234,
+    1670,
+    10318,
+    1815,
+    8096,
+    1886,
+    14401,
+    1860,
+    15053,
+    1854,
+    10509,
+    1780,
+    4993
+  ],
+  "part_a_pi_fixed": {
+    "B1_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        1018,
+        1018,
+        1018
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 136.923,
+      "wall_ms_p50": 6.1391,
+      "wall_ms_mean": 6.0229,
+      "steady_decode_tok_s_p50": 162.8908,
+      "cuda_graphs_last": {
+        "cached": 12,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 1020
+      }
+    },
+    "B2_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        250,
+        250,
+        250
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 199.6656,
+      "wall_ms_p50": 7.5483,
+      "wall_ms_mean": 7.5359,
+      "steady_decode_tok_s_p50": 264.9586,
+      "cuda_graphs_last": {
+        "cached": 3,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 255
+      }
+    },
+    "B4_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        247,
+        247,
+        247
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 266.7437,
+      "wall_ms_p50": 10.1054,
+      "wall_ms_mean": 10.0435,
+      "steady_decode_tok_s_p50": 395.829,
+      "cuda_graphs_last": {
+        "cached": 3,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 255
+      }
+    },
+    "B8_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        242,
+        242,
+        242
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 355.3144,
+      "wall_ms_p50": 13.8356,
+      "wall_ms_mean": 13.7216,
+      "steady_decode_tok_s_p50": 578.217,
+      "cuda_graphs_last": {
+        "cached": 7,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 255
+      }
+    },
+    "B16_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        229,
+        229,
+        229
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 418.1761,
+      "wall_ms_p50": 20.1797,
+      "wall_ms_mean": 20.0014,
+      "steady_decode_tok_s_p50": 792.8748,
+      "cuda_graphs_last": {
+        "cached": 12,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 255
+      }
+    },
+    "B32_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        204,
+        204,
+        204
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 491.4964,
+      "wall_ms_p50": 28.9561,
+      "wall_ms_mean": 28.8731,
+      "steady_decode_tok_s_p50": 1105.1193,
+      "cuda_graphs_last": {
+        "cached": 25,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 255
+      }
+    },
+    "B1_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        537,
+        537,
+        537
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 140.9796,
+      "wall_ms_p50": 12.3573,
+      "wall_ms_mean": 10.8867,
+      "steady_decode_tok_s_p50": 152.5386,
+      "cuda_graphs_last": {
+        "cached": 14,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 604
+      },
+      "verify_ms_p50": 11.35,
+      "cpu_match_ms_p50": 0.0007,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.8947
+      ],
+      "draft_sum_ms_p50": 0.8947,
+      "draft_rows_mean": [
+        1.87
+      ],
+      "draft_direct_rate": [
+        0.879
+      ],
+      "mean_alpha": 0.885,
+      "tokens_per_req_round": 1.8845,
+      "accept_rate_by_depth": [
+        0.885
+      ],
+      "cond_accept_by_depth": [
+        0.885
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          477,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.000686675999999999,
+        "draft_calls_by_depth": [
+          543,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          482,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          61,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          28128,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.585243302,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          539,
+          0,
+          0
+        ],
+        "post_draft_seconds": 5.5438999999999935e-05,
+        "proposed_by_depth": [
+          539,
+          0,
+          0
+        ],
+        "verification_rounds": 539
+      }
+    },
+    "B2_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        133,
+        133,
+        133
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 186.7823,
+      "wall_ms_p50": 15.0819,
+      "wall_ms_mean": 15.0693,
+      "steady_decode_tok_s_p50": 245.8601,
+      "cuda_graphs_last": {
+        "cached": 4,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 138
+      },
+      "verify_ms_p50": 13.7442,
+      "cpu_match_ms_p50": 0.001,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.3312
+      ],
+      "draft_sum_ms_p50": 1.3312,
+      "draft_rows_mean": [
+        3.68
+      ],
+      "draft_direct_rate": [
+        0.9925
+      ],
+      "mean_alpha": 0.854,
+      "tokens_per_req_round": 1.8496,
+      "accept_rate_by_depth": [
+        0.854
+      ],
+      "cond_accept_by_depth": [
+        0.854
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          234,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.00030758299999999973,
+        "draft_calls_by_depth": [
+          139,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          138,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          1,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          13637,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.19459736400000002,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          274,
+          0,
+          0
+        ],
+        "post_draft_seconds": 1.893299999999998e-05,
+        "proposed_by_depth": [
+          274,
+          0,
+          0
+        ],
+        "verification_rounds": 274
+      }
+    },
+    "B4_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        121,
+        121,
+        121
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 260.8289,
+      "wall_ms_p50": 18.9819,
+      "wall_ms_mean": 18.9483,
+      "steady_decode_tok_s_p50": 401.7239,
+      "cuda_graphs_last": {
+        "cached": 6,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 137
+      },
+      "verify_ms_p50": 17.5556,
+      "cpu_match_ms_p50": 0.0012,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.4249
+      ],
+      "draft_sum_ms_p50": 1.4249,
+      "draft_rows_mean": [
+        7.62
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.9064,
+      "tokens_per_req_round": 1.9091,
+      "accept_rate_by_depth": [
+        0.9064
+      ],
+      "cond_accept_by_depth": [
+        0.9064
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          484,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.000381831,
+        "draft_calls_by_depth": [
+          142,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          142,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          28129,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.22375123400000002,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          534,
+          0,
+          0
+        ],
+        "post_draft_seconds": 1.6604999999999974e-05,
+        "proposed_by_depth": [
+          534,
+          0,
+          0
+        ],
+        "verification_rounds": 534
+      }
+    },
+    "B8_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        122,
+        122,
+        122
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 358.5198,
+      "wall_ms_p50": 25.0432,
+      "wall_ms_mean": 24.9768,
+      "steady_decode_tok_s_p50": 612.7022,
+      "cuda_graphs_last": {
+        "cached": 8,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 133
+      },
+      "verify_ms_p50": 23.4625,
+      "cpu_match_ms_p50": 0.0016,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.5792
+      ],
+      "draft_sum_ms_p50": 1.5792,
+      "draft_rows_mean": [
+        15.3
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.918,
+      "tokens_per_req_round": 1.9139,
+      "accept_rate_by_depth": [
+        0.918
+      ],
+      "cond_accept_by_depth": [
+        0.918
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          974,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.0007217830000000006,
+        "draft_calls_by_depth": [
+          143,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          143,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          51040,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.2611437630000001,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          1061,
+          0,
+          0
+        ],
+        "post_draft_seconds": 2.2238999999999988e-05,
+        "proposed_by_depth": [
+          1061,
+          0,
+          0
+        ],
+        "verification_rounds": 1061
+      }
+    },
+    "B16_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        107,
+        107,
+        107
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 408.0619,
+      "wall_ms_p50": 37.8996,
+      "wall_ms_mean": 37.7841,
+      "steady_decode_tok_s_p50": 810.3001,
+      "cuda_graphs_last": {
+        "cached": 16,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 136
+      },
+      "verify_ms_p50": 35.6937,
+      "cpu_match_ms_p50": 0.0027,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        2.1947
+      ],
+      "draft_sum_ms_p50": 2.1947,
+      "draft_rows_mean": [
+        30.61
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.9194,
+      "tokens_per_req_round": 1.9141,
+      "accept_rate_by_depth": [
+        0.9194
+      ],
+      "cond_accept_by_depth": [
+        0.9194
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1950,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.0012726200000000003,
+        "draft_calls_by_depth": [
+          160,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          160,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          105393,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.4081414579999998,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          2121,
+          0,
+          0
+        ],
+        "post_draft_seconds": 2.6237000000000017e-05,
+        "proposed_by_depth": [
+          2121,
+          0,
+          0
+        ],
+        "verification_rounds": 2121
+      }
+    },
+    "B32_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        82,
+        82,
+        82
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 469.762,
+      "wall_ms_p50": 56.4723,
+      "wall_ms_mean": 56.3908,
+      "steady_decode_tok_s_p50": 1084.9339,
+      "cuda_graphs_last": {
+        "cached": 38,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 137
+      },
+      "verify_ms_p50": 53.2002,
+      "cpu_match_ms_p50": 0.0042,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        3.2611
+      ],
+      "draft_sum_ms_p50": 3.2611,
+      "draft_rows_mean": [
+        60.91
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.9146,
+      "tokens_per_req_round": 1.9043,
+      "accept_rate_by_depth": [
+        0.9146
+      ],
+      "cond_accept_by_depth": [
+        0.9146
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          3890,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.002704067000000001,
+        "draft_calls_by_depth": [
+          185,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          185,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          210790,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.6666766150000002,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          4253,
+          0,
+          0
+        ],
+        "post_draft_seconds": 3.4615000000000007e-05,
+        "proposed_by_depth": [
+          4253,
+          0,
+          0
+        ],
+        "verification_rounds": 4253
+      }
+    },
+    "B1_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        377,
+        377,
+        377
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 166.6279,
+      "wall_ms_p50": 14.0106,
+      "wall_ms_mean": 12.5483,
+      "steady_decode_tok_s_p50": 190.8942,
+      "cuda_graphs_last": {
+        "cached": 25,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 805
+      },
+      "verify_ms_p50": 12.1215,
+      "cpu_match_ms_p50": 0.0011,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.9087,
+        0.8275
+      ],
+      "draft_sum_ms_p50": 1.7362,
+      "draft_rows_mean": [
+        2.66,
+        0.99
+      ],
+      "draft_direct_rate": [
+        0.878,
+        0.0
+      ],
+      "mean_alpha": 1.6745,
+      "tokens_per_req_round": 2.679,
+      "accept_rate_by_depth": [
+        0.8845,
+        0.7942
+      ],
+      "cond_accept_by_depth": [
+        0.8845,
+        0.8985
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          337,
+          301,
+          0
+        ],
+        "cpu_match_seconds": 0.0012037279999999964,
+        "draft_calls_by_depth": [
+          385,
+          379,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          341,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          44,
+          379,
+          0
+        ],
+        "draft_rows_by_depth": [
+          28128,
+          379,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.42643575399999983,
+          0.3129092959999999,
+          0.0
+        ],
+        "eligible_by_depth": [
+          381,
+          335,
+          0
+        ],
+        "post_draft_seconds": 5.8402000000000075e-05,
+        "proposed_by_depth": [
+          381,
+          379,
+          0
+        ],
+        "verification_rounds": 381
+      }
+    },
+    "B2_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        95,
+        95,
+        95
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 210.52,
+      "wall_ms_p50": 17.347,
+      "wall_ms_mean": 17.3178,
+      "steady_decode_tok_s_p50": 290.5165,
+      "cuda_graphs_last": {
+        "cached": 11,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 211
+      },
+      "verify_ms_p50": 15.1339,
+      "cpu_match_ms_p50": 0.0029,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.3484,
+        0.8646
+      ],
+      "draft_sum_ms_p50": 2.213,
+      "draft_rows_mean": [
+        5.06,
+        1.99
+      ],
+      "draft_direct_rate": [
+        0.9684,
+        0.0
+      ],
+      "mean_alpha": 1.5198,
+      "tokens_per_req_round": 2.5316,
+      "accept_rate_by_depth": [
+        0.8168,
+        0.7065
+      ],
+      "cond_accept_by_depth": [
+        0.8168,
+        0.8659
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          165,
+          142,
+          0
+        ],
+        "cpu_match_seconds": 0.0005632540000000004,
+        "draft_calls_by_depth": [
+          104,
+          104,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          99,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          5,
+          104,
+          0
+        ],
+        "draft_rows_by_depth": [
+          13638,
+          201,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.1478918790000001,
+          0.08970004399999994,
+          0.0
+        ],
+        "eligible_by_depth": [
+          202,
+          164,
+          0
+        ],
+        "post_draft_seconds": 1.7593000000000006e-05,
+        "proposed_by_depth": [
+          202,
+          201,
+          0
+        ],
+        "verification_rounds": 202
+      }
+    },
+    "B4_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        87,
+        87,
+        87
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 291.4292,
+      "wall_ms_p50": 22.1277,
+      "wall_ms_mean": 22.0821,
+      "steady_decode_tok_s_p50": 479.2258,
+      "cuda_graphs_last": {
+        "cached": 12,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 202
+      },
+      "verify_ms_p50": 19.7228,
+      "cpu_match_ms_p50": 0.0037,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.4385,
+        0.9296
+      ],
+      "draft_sum_ms_p50": 2.3681,
+      "draft_rows_mean": [
+        10.55,
+        3.99
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.651,
+      "tokens_per_req_round": 2.6379,
+      "accept_rate_by_depth": [
+        0.8776,
+        0.7755
+      ],
+      "cond_accept_by_depth": [
+        0.8776,
+        0.8839
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          337,
+          297,
+          0
+        ],
+        "cpu_match_seconds": 0.0010221939999999997,
+        "draft_calls_by_depth": [
+          104,
+          104,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          104,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          104,
+          0
+        ],
+        "draft_rows_by_depth": [
+          28126,
+          383,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.1769454989999999,
+          0.09689176799999998,
+          0.0
+        ],
+        "eligible_by_depth": [
+          384,
+          336,
+          0
+        ],
+        "post_draft_seconds": 2.5437000000000014e-05,
+        "proposed_by_depth": [
+          384,
+          383,
+          0
+        ],
+        "verification_rounds": 384
+      }
+    },
+    "B8_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        85,
+        85,
+        85
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 384.3657,
+      "wall_ms_p50": 29.6478,
+      "wall_ms_mean": 29.4915,
+      "steady_decode_tok_s_p50": 699.6465,
+      "cuda_graphs_last": {
+        "cached": 21,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 211
+      },
+      "verify_ms_p50": 26.9637,
+      "cpu_match_ms_p50": 0.0031,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.5936,
+        1.0295
+      ],
+      "draft_sum_ms_p50": 2.6231,
+      "draft_rows_mean": [
+        20.62,
+        7.99
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.5929,
+      "tokens_per_req_round": 2.5824,
+      "accept_rate_by_depth": [
+        0.8448,
+        0.749
+      ],
+      "cond_accept_by_depth": [
+        0.8448,
+        0.8869
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          664,
+          588,
+          0
+        ],
+        "cpu_match_seconds": 0.0016946820000000003,
+        "draft_calls_by_depth": [
+          111,
+          111,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          111,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          111,
+          0
+        ],
+        "draft_rows_by_depth": [
+          51033,
+          785,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.21874467499999997,
+          0.112895853,
+          0.0
+        ],
+        "eligible_by_depth": [
+          786,
+          663,
+          0
+        ],
+        "post_draft_seconds": 3.544600000000002e-05,
+        "proposed_by_depth": [
+          786,
+          785,
+          0
+        ],
+        "verification_rounds": 786
+      }
+    },
+    "B16_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        68,
+        68,
+        68
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 447.6121,
+      "wall_ms_p50": 42.9575,
+      "wall_ms_mean": 42.9352,
+      "steady_decode_tok_s_p50": 1003.9934,
+      "cuda_graphs_last": {
+        "cached": 41,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 238
+      },
+      "verify_ms_p50": 39.5617,
+      "cpu_match_ms_p50": 0.0053,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        2.2003,
+        1.1965
+      ],
+      "draft_sum_ms_p50": 3.3968,
+      "draft_rows_mean": [
+        42.84,
+        15.99
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.6956,
+      "tokens_per_req_round": 2.6801,
+      "accept_rate_by_depth": [
+        0.8954,
+        0.8023
+      ],
+      "cond_accept_by_depth": [
+        0.8954,
+        0.8962
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1353,
+          1209,
+          0
+        ],
+        "cpu_match_seconds": 0.0020099180000000016,
+        "draft_calls_by_depth": [
+          128,
+          128,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          123,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          5,
+          128,
+          0
+        ],
+        "draft_rows_by_depth": [
+          105383,
+          1507,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.332401925,
+          0.14197285699999998,
+          0.0
+        ],
+        "eligible_by_depth": [
+          1511,
+          1349,
+          0
+        ],
+        "post_draft_seconds": 3.6125e-05,
+        "proposed_by_depth": [
+          1511,
+          1507,
+          0
+        ],
+        "verification_rounds": 1511
+      }
+    },
+    "B32_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        41,
+        41,
+        41
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 512.7542,
+      "wall_ms_p50": 63.1055,
+      "wall_ms_mean": 63.1799,
+      "steady_decode_tok_s_p50": 1353.7263,
+      "cuda_graphs_last": {
+        "cached": 79,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 251
+      },
+      "verify_ms_p50": 58.2663,
+      "cpu_match_ms_p50": 0.0071,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        3.287,
+        1.5245
+      ],
+      "draft_sum_ms_p50": 4.8115,
+      "draft_rows_mean": [
+        85.29,
+        31.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.6696,
+      "tokens_per_req_round": 2.6677,
+      "accept_rate_by_depth": [
+        0.8893,
+        0.7847
+      ],
+      "cond_accept_by_depth": [
+        0.8893,
+        0.8826
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          2716,
+          2383,
+          0
+        ],
+        "cpu_match_seconds": 0.0029196420000000022,
+        "draft_calls_by_depth": [
+          151,
+          150,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          151,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          150,
+          0
+        ],
+        "draft_rows_by_depth": [
+          210783,
+          3037,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.547575233,
+          0.194301634,
+          0.0
+        ],
+        "eligible_by_depth": [
+          3054,
+          2700,
+          0
+        ],
+        "post_draft_seconds": 3.0045999999999966e-05,
+        "proposed_by_depth": [
+          3054,
+          3037,
+          0
+        ],
+        "verification_rounds": 3054
+      }
+    },
+    "B1_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        306,
+        306,
+        306
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 178.0141,
+      "wall_ms_p50": 15.3851,
+      "wall_ms_mean": 14.1179,
+      "steady_decode_tok_s_p50": 214.4094,
+      "cuda_graphs_last": {
+        "cached": 27,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 974
+      },
+      "verify_ms_p50": 12.7551,
+      "cpu_match_ms_p50": 0.0012,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.9025,
+        0.8292,
+        0.8282
+      ],
+      "draft_sum_ms_p50": 2.5599,
+      "draft_rows_mean": [
+        3.25,
+        0.99,
+        0.99
+      ],
+      "draft_direct_rate": [
+        0.8366,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 2.2987,
+      "tokens_per_req_round": 3.3007,
+      "accept_rate_by_depth": [
+        0.8506,
+        0.776,
+        0.6721
+      ],
+      "cond_accept_by_depth": [
+        0.8506,
+        0.9122,
+        0.8661
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          262,
+          239,
+          207
+        ],
+        "cpu_match_seconds": 0.0006741130000000009,
+        "draft_calls_by_depth": [
+          312,
+          308,
+          308
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          266,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          46,
+          308,
+          308
+        ],
+        "draft_rows_by_depth": [
+          28120,
+          308,
+          308
+        ],
+        "draft_seconds_by_depth": [
+          0.3394231240000003,
+          0.2531475559999999,
+          0.25274322099999996
+        ],
+        "eligible_by_depth": [
+          308,
+          262,
+          239
+        ],
+        "post_draft_seconds": 3.527599999999999e-05,
+        "proposed_by_depth": [
+          308,
+          308,
+          308
+        ],
+        "verification_rounds": 308
+      }
+    },
+    "B2_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        78,
+        78,
+        78
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 219.3604,
+      "wall_ms_p50": 19.4695,
+      "wall_ms_mean": 19.428,
+      "steady_decode_tok_s_p50": 311.2319,
+      "cuda_graphs_last": {
+        "cached": 11,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 266
+      },
+      "verify_ms_p50": 16.4192,
+      "cpu_match_ms_p50": 0.0021,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.3395,
+        0.8629,
+        0.8643
+      ],
+      "draft_sum_ms_p50": 3.0667,
+      "draft_rows_mean": [
+        6.03,
+        1.99,
+        1.99
+      ],
+      "draft_direct_rate": [
+        0.9487,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 2.0298,
+      "tokens_per_req_round": 3.0385,
+      "accept_rate_by_depth": [
+        0.7738,
+        0.6786,
+        0.5808
+      ],
+      "cond_accept_by_depth": [
+        0.7738,
+        0.8769,
+        0.8584
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          130,
+          114,
+          97
+        ],
+        "cpu_match_seconds": 0.0003953550000000003,
+        "draft_calls_by_depth": [
+          88,
+          88,
+          87
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          82,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          6,
+          88,
+          87
+        ],
+        "draft_rows_by_depth": [
+          13635,
+          168,
+          167
+        ],
+        "draft_seconds_by_depth": [
+          0.125322288,
+          0.07545624899999999,
+          0.07483084599999998
+        ],
+        "eligible_by_depth": [
+          168,
+          130,
+          113
+        ],
+        "post_draft_seconds": 1.1113999999999985e-05,
+        "proposed_by_depth": [
+          168,
+          168,
+          167
+        ],
+        "verification_rounds": 168
+      }
+    },
+    "B4_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        66,
+        66,
+        66
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 305.0053,
+      "wall_ms_p50": 25.1509,
+      "wall_ms_mean": 25.1524,
+      "steady_decode_tok_s_p50": 518.92,
+      "cuda_graphs_last": {
+        "cached": 11,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 254
+      },
+      "verify_ms_p50": 21.8677,
+      "cpu_match_ms_p50": 0.0027,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.4322,
+        0.9333,
+        0.9312
+      ],
+      "draft_sum_ms_p50": 3.2967,
+      "draft_rows_mean": [
+        13.27,
+        3.98,
+        3.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 2.2628,
+      "tokens_per_req_round": 3.3182,
+      "accept_rate_by_depth": [
+        0.8622,
+        0.7613,
+        0.6505
+      ],
+      "cond_accept_by_depth": [
+        0.8622,
+        0.8806,
+        0.8553
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          269,
+          236,
+          201
+        ],
+        "cpu_match_seconds": 0.0005853729999999991,
+        "draft_calls_by_depth": [
+          87,
+          87,
+          86
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          87,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          87,
+          86
+        ],
+        "draft_rows_by_depth": [
+          28127,
+          310,
+          309
+        ],
+        "draft_seconds_by_depth": [
+          0.14628222,
+          0.07961276599999999,
+          0.07861672699999998
+        ],
+        "eligible_by_depth": [
+          312,
+          268,
+          235
+        ],
+        "post_draft_seconds": 1.2142999999999992e-05,
+        "proposed_by_depth": [
+          312,
+          310,
+          309
+        ],
+        "verification_rounds": 312
+      }
+    },
+    "B8_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        60,
+        60,
+        60
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 407.8672,
+      "wall_ms_p50": 33.3275,
+      "wall_ms_mean": 33.1163,
+      "steady_decode_tok_s_p50": 798.0528,
+      "cuda_graphs_last": {
+        "cached": 21,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 269
+      },
+      "verify_ms_p50": 29.6416,
+      "cpu_match_ms_p50": 0.0038,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.595,
+        1.0315,
+        1.0316
+      ],
+      "draft_sum_ms_p50": 3.6581,
+      "draft_rows_mean": [
+        27.1,
+        7.98,
+        7.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 2.3246,
+      "tokens_per_req_round": 3.3875,
+      "accept_rate_by_depth": [
+        0.8809,
+        0.7816,
+        0.6749
+      ],
+      "cond_accept_by_depth": [
+        0.8809,
+        0.8881,
+        0.8629
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          540,
+          476,
+          409
+        ],
+        "cpu_match_seconds": 0.000785513000000001,
+        "draft_calls_by_depth": [
+          94,
+          94,
+          93
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          94,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          94,
+          93
+        ],
+        "draft_rows_by_depth": [
+          51034,
+          609,
+          606
+        ],
+        "draft_seconds_by_depth": [
+          0.18248545599999993,
+          0.093565252,
+          0.09271386900000003
+        ],
+        "eligible_by_depth": [
+          613,
+          536,
+          474
+        ],
+        "post_draft_seconds": 1.6027e-05,
+        "proposed_by_depth": [
+          613,
+          609,
+          606
+        ],
+        "verification_rounds": 613
+      }
+    },
+    "B16_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        49,
+        49,
+        49
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 467.7829,
+      "wall_ms_p50": 47.5678,
+      "wall_ms_mean": 47.516,
+      "steady_decode_tok_s_p50": 1128.1266,
+      "cuda_graphs_last": {
+        "cached": 49,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 310
+      },
+      "verify_ms_p50": 42.9467,
+      "cpu_match_ms_p50": 0.0064,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        2.2143,
+        1.1873,
+        1.2191
+      ],
+      "draft_sum_ms_p50": 4.6207,
+      "draft_rows_mean": [
+        53.35,
+        15.98,
+        15.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 2.3539,
+      "tokens_per_req_round": 3.3393,
+      "accept_rate_by_depth": [
+        0.893,
+        0.7824,
+        0.6855
+      ],
+      "cond_accept_by_depth": [
+        0.893,
+        0.8763,
+        0.8769
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1085,
+          949,
+          826
+        ],
+        "cpu_match_seconds": 0.0016225700000000011,
+        "draft_calls_by_depth": [
+          111,
+          111,
+          110
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          109,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          2,
+          111,
+          110
+        ],
+        "draft_rows_by_depth": [
+          105378,
+          1213,
+          1205
+        ],
+        "draft_seconds_by_depth": [
+          0.290858257,
+          0.11972838499999995,
+          0.12004288799999996
+        ],
+        "eligible_by_depth": [
+          1215,
+          1083,
+          942
+        ],
+        "post_draft_seconds": 2.180799999999997e-05,
+        "proposed_by_depth": [
+          1215,
+          1213,
+          1205
+        ],
+        "verification_rounds": 1215
+      }
+    },
+    "B32_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        22,
+        22,
+        22
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 534.9151,
+      "wall_ms_p50": 68.351,
+      "wall_ms_mean": 68.3431,
+      "steady_decode_tok_s_p50": 1570.3302,
+      "cuda_graphs_last": {
+        "cached": 82,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 361
+      },
+      "verify_ms_p50": 61.8968,
+      "cpu_match_ms_p50": 0.0082,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        3.3019,
+        1.5483,
+        1.5748
+      ],
+      "draft_sum_ms_p50": 6.425,
+      "draft_rows_mean": [
+        105.73,
+        32.0,
+        31.95
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 2.3542,
+      "tokens_per_req_round": 3.304,
+      "accept_rate_by_depth": [
+        0.8856,
+        0.7886,
+        0.6882
+      ],
+      "cond_accept_by_depth": [
+        0.8856,
+        0.8909,
+        0.8732
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          2153,
+          1910,
+          1660
+        ],
+        "cpu_match_seconds": 0.002873465000000001,
+        "draft_calls_by_depth": [
+          137,
+          136,
+          136
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          135,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          2,
+          136,
+          136
+        ],
+        "draft_rows_by_depth": [
+          210763,
+          2422,
+          2412
+        ],
+        "draft_seconds_by_depth": [
+          0.48944889400000025,
+          0.16983103100000005,
+          0.17119917400000004
+        ],
+        "eligible_by_depth": [
+          2431,
+          2144,
+          1901
+        ],
+        "post_draft_seconds": 2.907800000000001e-05,
+        "proposed_by_depth": [
+          2431,
+          2422,
+          2412
+        ],
+        "verification_rounds": 2431
+      }
+    }
+  },
+  "part_b_wa_sweep": {
+    "B1_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        125,
+        125,
+        125
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 160.744,
+      "wall_ms_p50": 5.8117,
+      "wall_ms_mean": 5.8616,
+      "steady_decode_tok_s_p50": 172.0659,
+      "cuda_graphs_last": {
+        "cached": 3,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B2_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        125,
+        125,
+        125
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 261.6526,
+      "wall_ms_p50": 7.1639,
+      "wall_ms_mean": 7.1795,
+      "steady_decode_tok_s_p50": 279.1773,
+      "cuda_graphs_last": {
+        "cached": 3,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B4_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        125,
+        125,
+        125
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 404.6042,
+      "wall_ms_p50": 9.1251,
+      "wall_ms_mean": 9.167,
+      "steady_decode_tok_s_p50": 438.3532,
+      "cuda_graphs_last": {
+        "cached": 3,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B8_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        124,
+        124,
+        124
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 589.6933,
+      "wall_ms_p50": 12.3314,
+      "wall_ms_mean": 12.2727,
+      "steady_decode_tok_s_p50": 648.7523,
+      "cuda_graphs_last": {
+        "cached": 4,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B16_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        123,
+        123,
+        123
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 851.027,
+      "wall_ms_p50": 16.1214,
+      "wall_ms_mean": 16.0991,
+      "steady_decode_tok_s_p50": 992.4668,
+      "cuda_graphs_last": {
+        "cached": 4,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B32_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        121,
+        121,
+        121
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1209.9456,
+      "wall_ms_p50": 21.2252,
+      "wall_ms_mean": 21.2191,
+      "steady_decode_tok_s_p50": 1507.6405,
+      "cuda_graphs_last": {
+        "cached": 6,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B64_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        117,
+        117,
+        117
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1648.2885,
+      "wall_ms_p50": 28.4429,
+      "wall_ms_mean": 28.3883,
+      "steady_decode_tok_s_p50": 2250.1223,
+      "cuda_graphs_last": {
+        "cached": 10,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B96_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        113,
+        113,
+        113
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1950.1379,
+      "wall_ms_p50": 33.7202,
+      "wall_ms_mean": 33.686,
+      "steady_decode_tok_s_p50": 2846.957,
+      "cuda_graphs_last": {
+        "cached": 13,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B116_K0": {
+      "repeats": 3,
+      "steady_rounds": [
+        111,
+        111,
+        111
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 2089.5983,
+      "wall_ms_p50": 36.8493,
+      "wall_ms_mean": 36.9349,
+      "steady_decode_tok_s_p50": 3147.9557,
+      "cuda_graphs_last": {
+        "cached": 15,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      }
+    },
+    "B1_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        69,
+        69,
+        69
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 207.4877,
+      "wall_ms_p50": 7.8315,
+      "wall_ms_mean": 7.8115,
+      "steady_decode_tok_s_p50": 226.6031,
+      "cuda_graphs_last": {
+        "cached": 4,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 88
+      },
+      "verify_ms_p50": 7.0022,
+      "cpu_match_ms_p50": 0.0007,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.8304
+      ],
+      "draft_sum_ms_p50": 0.8304,
+      "draft_rows_mean": [
+        1.75
+      ],
+      "draft_direct_rate": [
+        0.7681
+      ],
+      "mean_alpha": 0.7746,
+      "tokens_per_req_round": 1.7826,
+      "accept_rate_by_depth": [
+        0.7746
+      ],
+      "cond_accept_by_depth": [
+        0.7746
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          55,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 5.526900000000001e-05,
+        "draft_calls_by_depth": [
+          71,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          55,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          16,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          638,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.058750051000000005,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          71,
+          0,
+          0
+        ],
+        "post_draft_seconds": 5.995999999999994e-06,
+        "proposed_by_depth": [
+          71,
+          0,
+          0
+        ],
+        "verification_rounds": 71
+      }
+    },
+    "B4_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        68,
+        68,
+        68
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 471.333,
+      "wall_ms_p50": 12.9151,
+      "wall_ms_mean": 12.8946,
+      "steady_decode_tok_s_p50": 543.0774,
+      "cuda_graphs_last": {
+        "cached": 6,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 77
+      },
+      "verify_ms_p50": 11.9936,
+      "cpu_match_ms_p50": 0.0012,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.933
+      ],
+      "draft_sum_ms_p50": 0.933,
+      "draft_rows_mean": [
+        6.94
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.7535,
+      "tokens_per_req_round": 1.75,
+      "accept_rate_by_depth": [
+        0.7535
+      ],
+      "cond_accept_by_depth": [
+        0.7535
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          217,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.00012192199999999993,
+        "draft_calls_by_depth": [
+          76,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          76,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          2553,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.07099310999999998,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          288,
+          0,
+          0
+        ],
+        "post_draft_seconds": 7.865999999999994e-06,
+        "proposed_by_depth": [
+          288,
+          0,
+          0
+        ],
+        "verification_rounds": 288
+      }
+    },
+    "B8_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        66,
+        66,
+        66
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 717.0972,
+      "wall_ms_p50": 16.9087,
+      "wall_ms_mean": 16.8842,
+      "steady_decode_tok_s_p50": 846.6062,
+      "cuda_graphs_last": {
+        "cached": 9,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 77
+      },
+      "verify_ms_p50": 15.8848,
+      "cpu_match_ms_p50": 0.0017,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.0324
+      ],
+      "draft_sum_ms_p50": 1.0324,
+      "draft_rows_mean": [
+        14.27
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.7894,
+      "tokens_per_req_round": 1.7955,
+      "accept_rate_by_depth": [
+        0.7894
+      ],
+      "cond_accept_by_depth": [
+        0.7894
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          446,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.00018981600000000015,
+        "draft_calls_by_depth": [
+          75,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          72,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          3,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          5107,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.07772110999999997,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          565,
+          0,
+          0
+        ],
+        "post_draft_seconds": 9.49999999999999e-06,
+        "proposed_by_depth": [
+          565,
+          0,
+          0
+        ],
+        "verification_rounds": 565
+      }
+    },
+    "B16_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        64,
+        64,
+        64
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1016.3079,
+      "wall_ms_p50": 22.1465,
+      "wall_ms_mean": 22.0423,
+      "steady_decode_tok_s_p50": 1279.0288,
+      "cuda_graphs_last": {
+        "cached": 10,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 75
+      },
+      "verify_ms_p50": 20.9495,
+      "cpu_match_ms_p50": 0.0024,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.1703
+      ],
+      "draft_sum_ms_p50": 1.1703,
+      "draft_rows_mean": [
+        28.41
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.7704,
+      "tokens_per_req_round": 1.7773,
+      "accept_rate_by_depth": [
+        0.7704
+      ],
+      "cond_accept_by_depth": [
+        0.7704
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          879,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.0003611120000000002,
+        "draft_calls_by_depth": [
+          76,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          76,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          10216,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.09044661699999997,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          1141,
+          0,
+          0
+        ],
+        "post_draft_seconds": 1.5521999999999998e-05,
+        "proposed_by_depth": [
+          1141,
+          0,
+          0
+        ],
+        "verification_rounds": 1141
+      }
+    },
+    "B32_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        63,
+        63,
+        63
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1446.3499,
+      "wall_ms_p50": 28.6864,
+      "wall_ms_mean": 28.6956,
+      "steady_decode_tok_s_p50": 1984.7645,
+      "cuda_graphs_last": {
+        "cached": 12,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 76
+      },
+      "verify_ms_p50": 27.3131,
+      "cpu_match_ms_p50": 0.0036,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.3519
+      ],
+      "draft_sum_ms_p50": 1.3519,
+      "draft_rows_mean": [
+        57.17
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.7792,
+      "tokens_per_req_round": 1.7907,
+      "accept_rate_by_depth": [
+        0.7792
+      ],
+      "cond_accept_by_depth": [
+        0.7792
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1772,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.0004476979999999998,
+        "draft_calls_by_depth": [
+          78,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          77,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          1,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          20434,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.10853933600000001,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          2274,
+          0,
+          0
+        ],
+        "post_draft_seconds": 1.4557999999999995e-05,
+        "proposed_by_depth": [
+          2274,
+          0,
+          0
+        ],
+        "verification_rounds": 2274
+      }
+    },
+    "B64_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        59,
+        59,
+        59
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1902.9715,
+      "wall_ms_p50": 39.8002,
+      "wall_ms_mean": 39.8473,
+      "steady_decode_tok_s_p50": 2866.6738,
+      "cuda_graphs_last": {
+        "cached": 15,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 75
+      },
+      "verify_ms_p50": 38.1146,
+      "cpu_match_ms_p50": 0.0063,
+      "post_draft_ms_p50": 0.0003,
+      "draft_ms_p50": [
+        1.6705
+      ],
+      "draft_sum_ms_p50": 1.6705,
+      "draft_rows_mean": [
+        114.36
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.7827,
+      "tokens_per_req_round": 1.7884,
+      "accept_rate_by_depth": [
+        0.7827
+      ],
+      "cond_accept_by_depth": [
+        0.7827
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          3552,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.0008077970000000003,
+        "draft_calls_by_depth": [
+          81,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          80,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          1,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          40868,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.14014570000000004,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          4538,
+          0,
+          0
+        ],
+        "post_draft_seconds": 1.8950000000000003e-05,
+        "proposed_by_depth": [
+          4538,
+          0,
+          0
+        ],
+        "verification_rounds": 4538
+      }
+    },
+    "B96_K1": {
+      "repeats": 3,
+      "steady_rounds": [
+        55,
+        55,
+        55
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 2118.2314,
+      "wall_ms_p50": 50.7737,
+      "wall_ms_mean": 50.8283,
+      "steady_decode_tok_s_p50": 3374.1405,
+      "cuda_graphs_last": {
+        "cached": 19,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 76
+      },
+      "verify_ms_p50": 48.7799,
+      "cpu_match_ms_p50": 0.0083,
+      "post_draft_ms_p50": 0.0003,
+      "draft_ms_p50": [
+        1.9863
+      ],
+      "draft_sum_ms_p50": 1.9863,
+      "draft_rows_mean": [
+        171.6
+      ],
+      "draft_direct_rate": [
+        1.0
+      ],
+      "mean_alpha": 0.7846,
+      "tokens_per_req_round": 1.7883,
+      "accept_rate_by_depth": [
+        0.7846
+      ],
+      "cond_accept_by_depth": [
+        0.7846
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          5335,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.0013107059999999998,
+        "draft_calls_by_depth": [
+          86,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          85,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          1,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          61298,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.17679948099999995,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          6800,
+          0,
+          0
+        ],
+        "post_draft_seconds": 2.7837999999999997e-05,
+        "proposed_by_depth": [
+          6800,
+          0,
+          0
+        ],
+        "verification_rounds": 6800
+      }
+    },
+    "B1_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        54,
+        54,
+        54
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 217.2834,
+      "wall_ms_p50": 9.4431,
+      "wall_ms_mean": 9.3887,
+      "steady_decode_tok_s_p50": 238.2689,
+      "cuda_graphs_last": {
+        "cached": 6,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 127
+      },
+      "verify_ms_p50": 7.8248,
+      "cpu_match_ms_p50": 0.001,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.8376,
+        0.7943
+      ],
+      "draft_sum_ms_p50": 1.6319,
+      "draft_rows_mean": [
+        2.19,
+        0.98
+      ],
+      "draft_direct_rate": [
+        0.7222,
+        0.0
+      ],
+      "mean_alpha": 1.25,
+      "tokens_per_req_round": 2.2222,
+      "accept_rate_by_depth": [
+        0.75,
+        0.5
+      ],
+      "cond_accept_by_depth": [
+        0.75,
+        0.6667
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          42,
+          28,
+          0
+        ],
+        "cpu_match_seconds": 6.049399999999999e-05,
+        "draft_calls_by_depth": [
+          56,
+          56,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          42,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          14,
+          56,
+          0
+        ],
+        "draft_rows_by_depth": [
+          638,
+          56,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.04660805999999999,
+          0.04451186700000002,
+          0.0
+        ],
+        "eligible_by_depth": [
+          56,
+          42,
+          0
+        ],
+        "post_draft_seconds": 6.399999999999999e-06,
+        "proposed_by_depth": [
+          56,
+          56,
+          0
+        ],
+        "verification_rounds": 56
+      }
+    },
+    "B4_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        52,
+        52,
+        52
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 510.7635,
+      "wall_ms_p50": 15.4968,
+      "wall_ms_mean": 15.4541,
+      "steady_decode_tok_s_p50": 584.2208,
+      "cuda_graphs_last": {
+        "cached": 9,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 115
+      },
+      "verify_ms_p50": 13.6747,
+      "cpu_match_ms_p50": 0.0022,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.9348,
+        0.8834
+      ],
+      "draft_sum_ms_p50": 1.8182,
+      "draft_rows_mean": [
+        9.06,
+        3.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.2634,
+      "tokens_per_req_round": 2.2644,
+      "accept_rate_by_depth": [
+        0.7545,
+        0.5158
+      ],
+      "cond_accept_by_depth": [
+        0.7545,
+        0.6867
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          169,
+          114,
+          0
+        ],
+        "cpu_match_seconds": 0.0001660329999999998,
+        "draft_calls_by_depth": [
+          57,
+          57,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          57,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          57,
+          0
+        ],
+        "draft_rows_by_depth": [
+          2555,
+          221,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.054041502000000005,
+          0.050200114000000004,
+          0.0
+        ],
+        "eligible_by_depth": [
+          224,
+          166,
+          0
+        ],
+        "post_draft_seconds": 8.256999999999992e-06,
+        "proposed_by_depth": [
+          224,
+          221,
+          0
+        ],
+        "verification_rounds": 224
+      }
+    },
+    "B8_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        48,
+        48,
+        48
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 785.4166,
+      "wall_ms_p50": 19.7913,
+      "wall_ms_mean": 19.8947,
+      "steady_decode_tok_s_p50": 938.5312,
+      "cuda_graphs_last": {
+        "cached": 18,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 115
+      },
+      "verify_ms_p50": 17.7705,
+      "cpu_match_ms_p50": 0.0028,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.0383,
+        0.9616
+      ],
+      "draft_sum_ms_p50": 1.9999,
+      "draft_rows_mean": [
+        18.73,
+        7.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.3218,
+      "tokens_per_req_round": 2.3411,
+      "accept_rate_by_depth": [
+        0.7724,
+        0.5532
+      ],
+      "cond_accept_by_depth": [
+        0.7724,
+        0.7134
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          336,
+          239,
+          0
+        ],
+        "cpu_match_seconds": 0.00029301399999999986,
+        "draft_calls_by_depth": [
+          57,
+          57,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          56,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          1,
+          57,
+          0
+        ],
+        "draft_rows_by_depth": [
+          5105,
+          432,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.06828848400000002,
+          0.05441523000000001,
+          0.0
+        ],
+        "eligible_by_depth": [
+          435,
+          335,
+          0
+        ],
+        "post_draft_seconds": 1.2690999999999994e-05,
+        "proposed_by_depth": [
+          435,
+          432,
+          0
+        ],
+        "verification_rounds": 435
+      }
+    },
+    "B16_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        46,
+        46,
+        46
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1084.2506,
+      "wall_ms_p50": 25.7986,
+      "wall_ms_mean": 25.7862,
+      "steady_decode_tok_s_p50": 1406.5474,
+      "cuda_graphs_last": {
+        "cached": 22,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 120
+      },
+      "verify_ms_p50": 23.5336,
+      "cpu_match_ms_p50": 0.0041,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.1758,
+        1.0857
+      ],
+      "draft_sum_ms_p50": 2.2615,
+      "draft_rows_mean": [
+        36.57,
+        15.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.2679,
+      "tokens_per_req_round": 2.2853,
+      "accept_rate_by_depth": [
+        0.7567,
+        0.5147
+      ],
+      "cond_accept_by_depth": [
+        0.7567,
+        0.6816
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          675,
+          456,
+          0
+        ],
+        "cpu_match_seconds": 0.0004196770000000004,
+        "draft_calls_by_depth": [
+          61,
+          60,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          60,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          1,
+          60,
+          0
+        ],
+        "draft_rows_by_depth": [
+          10207,
+          886,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.07292186399999999,
+          0.06383057500000003,
+          0.0
+        ],
+        "eligible_by_depth": [
+          892,
+          669,
+          0
+        ],
+        "post_draft_seconds": 1.1451e-05,
+        "proposed_by_depth": [
+          892,
+          886,
+          0
+        ],
+        "verification_rounds": 892
+      }
+    },
+    "B32_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        45,
+        45,
+        45
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1536.1058,
+      "wall_ms_p50": 33.6926,
+      "wall_ms_mean": 33.7439,
+      "steady_decode_tok_s_p50": 2168.8253,
+      "cuda_graphs_last": {
+        "cached": 27,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 120
+      },
+      "verify_ms_p50": 31.0908,
+      "cpu_match_ms_p50": 0.0062,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.3702,
+        1.2309
+      ],
+      "draft_sum_ms_p50": 2.6011,
+      "draft_rows_mean": [
+        73.0,
+        31.96
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.2835,
+      "tokens_per_req_round": 2.2812,
+      "accept_rate_by_depth": [
+        0.7554,
+        0.5318
+      ],
+      "cond_accept_by_depth": [
+        0.7554,
+        0.7045
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1340,
+          937,
+          0
+        ],
+        "cpu_match_seconds": 0.0005003409999999999,
+        "draft_calls_by_depth": [
+          62,
+          62,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          62,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          62,
+          0
+        ],
+        "draft_rows_by_depth": [
+          20418,
+          1762,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.088364644,
+          0.07350734200000002,
+          0.0
+        ],
+        "eligible_by_depth": [
+          1774,
+          1330,
+          0
+        ],
+        "post_draft_seconds": 2.393700000000001e-05,
+        "proposed_by_depth": [
+          1774,
+          1762,
+          0
+        ],
+        "verification_rounds": 1774
+      }
+    },
+    "B64_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        41,
+        41,
+        41
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1980.0756,
+      "wall_ms_p50": 47.5015,
+      "wall_ms_mean": 47.5155,
+      "steady_decode_tok_s_p50": 3103.2922,
+      "cuda_graphs_last": {
+        "cached": 43,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 129
+      },
+      "verify_ms_p50": 44.3532,
+      "cpu_match_ms_p50": 0.0095,
+      "post_draft_ms_p50": 0.0003,
+      "draft_ms_p50": [
+        1.6926,
+        1.4074
+      ],
+      "draft_sum_ms_p50": 3.1,
+      "draft_rows_mean": [
+        147.63,
+        63.95
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.3033,
+      "tokens_per_req_round": 2.3068,
+      "accept_rate_by_depth": [
+        0.7669,
+        0.541
+      ],
+      "cond_accept_by_depth": [
+        0.7669,
+        0.7057
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          2698,
+          1887,
+          0
+        ],
+        "cpu_match_seconds": 0.0008641700000000005,
+        "draft_calls_by_depth": [
+          68,
+          67,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          66,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          2,
+          67,
+          0
+        ],
+        "draft_rows_by_depth": [
+          40849,
+          3488,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.11750188300000007,
+          0.08798455100000002,
+          0.0
+        ],
+        "eligible_by_depth": [
+          3518,
+          2674,
+          0
+        ],
+        "post_draft_seconds": 1.665399999999998e-05,
+        "proposed_by_depth": [
+          3518,
+          3488,
+          0
+        ],
+        "verification_rounds": 3518
+      }
+    },
+    "B96_K2": {
+      "repeats": 3,
+      "steady_rounds": [
+        37,
+        37,
+        37
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 2164.3004,
+      "wall_ms_p50": 60.6835,
+      "wall_ms_mean": 60.6789,
+      "steady_decode_tok_s_p50": 3595.6474,
+      "cuda_graphs_last": {
+        "cached": 54,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 131
+      },
+      "verify_ms_p50": 57.1446,
+      "cpu_match_ms_p50": 0.0131,
+      "post_draft_ms_p50": 0.0003,
+      "draft_ms_p50": [
+        1.9969,
+        1.5267
+      ],
+      "draft_sum_ms_p50": 3.5236,
+      "draft_rows_mean": [
+        218.54,
+        95.97
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0
+      ],
+      "mean_alpha": 1.2729,
+      "tokens_per_req_round": 2.2765,
+      "accept_rate_by_depth": [
+        0.7535,
+        0.5237
+      ],
+      "cond_accept_by_depth": [
+        0.7535,
+        0.6944
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          4026,
+          2775,
+          0
+        ],
+        "cpu_match_seconds": 0.0015457299999999997,
+        "draft_calls_by_depth": [
+          71,
+          71,
+          0
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          70,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          1,
+          71,
+          0
+        ],
+        "draft_rows_by_depth": [
+          61268,
+          5299,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          0.14607388999999996,
+          0.100185597,
+          0.0
+        ],
+        "eligible_by_depth": [
+          5343,
+          3996,
+          0
+        ],
+        "post_draft_seconds": 2.2450000000000007e-05,
+        "proposed_by_depth": [
+          5343,
+          5299,
+          0
+        ],
+        "verification_rounds": 5343
+      }
+    },
+    "B1_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        44,
+        44,
+        44
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 220.9547,
+      "wall_ms_p50": 10.8574,
+      "wall_ms_mean": 10.8753,
+      "steady_decode_tok_s_p50": 246.9148,
+      "cuda_graphs_last": {
+        "cached": 7,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 151
+      },
+      "verify_ms_p50": 8.4412,
+      "cpu_match_ms_p50": 0.0011,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        0.8431,
+        0.7984,
+        0.7981
+      ],
+      "draft_sum_ms_p50": 2.4396,
+      "draft_rows_mean": [
+        2.66,
+        1.0,
+        0.98
+      ],
+      "draft_direct_rate": [
+        0.7727,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 1.6809,
+      "tokens_per_req_round": 2.6591,
+      "accept_rate_by_depth": [
+        0.7872,
+        0.5532,
+        0.3478
+      ],
+      "cond_accept_by_depth": [
+        0.7872,
+        0.7027,
+        0.6154
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          37,
+          26,
+          16
+        ],
+        "cpu_match_seconds": 6.656600000000001e-05,
+        "draft_calls_by_depth": [
+          47,
+          47,
+          46
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          37,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          10,
+          47,
+          46
+        ],
+        "draft_rows_by_depth": [
+          638,
+          47,
+          46
+        ],
+        "draft_seconds_by_depth": [
+          0.03941654299999999,
+          0.03770963999999999,
+          0.036655915000000004
+        ],
+        "eligible_by_depth": [
+          47,
+          37,
+          26
+        ],
+        "post_draft_seconds": 4.894999999999999e-06,
+        "proposed_by_depth": [
+          47,
+          47,
+          46
+        ],
+        "verification_rounds": 47
+      }
+    },
+    "B4_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        41,
+        41,
+        41
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 492.6821,
+      "wall_ms_p50": 17.874,
+      "wall_ms_mean": 17.9163,
+      "steady_decode_tok_s_p50": 589.7763,
+      "cuda_graphs_last": {
+        "cached": 13,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 166
+      },
+      "verify_ms_p50": 15.1595,
+      "cpu_match_ms_p50": 0.0026,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        0.935,
+        0.897,
+        0.8863
+      ],
+      "draft_sum_ms_p50": 2.7183,
+      "draft_rows_mean": [
+        10.46,
+        3.98,
+        3.98
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 1.6354,
+      "tokens_per_req_round": 2.6341,
+      "accept_rate_by_depth": [
+        0.7708,
+        0.5312,
+        0.3368
+      ],
+      "cond_accept_by_depth": [
+        0.7708,
+        0.6892,
+        0.6337
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          148,
+          102,
+          64
+        ],
+        "cpu_match_seconds": 0.00018300999999999994,
+        "draft_calls_by_depth": [
+          54,
+          54,
+          54
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          50,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          4,
+          54,
+          54
+        ],
+        "draft_rows_by_depth": [
+          2550,
+          192,
+          190
+        ],
+        "draft_seconds_by_depth": [
+          0.050752177,
+          0.047347147999999985,
+          0.047344076000000006
+        ],
+        "eligible_by_depth": [
+          192,
+          148,
+          101
+        ],
+        "post_draft_seconds": 8.506999999999995e-06,
+        "proposed_by_depth": [
+          192,
+          192,
+          190
+        ],
+        "verification_rounds": 192
+      }
+    },
+    "B8_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        39,
+        39,
+        39
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 750.4969,
+      "wall_ms_p50": 22.9607,
+      "wall_ms_mean": 22.9548,
+      "steady_decode_tok_s_p50": 928.8176,
+      "cuda_graphs_last": {
+        "cached": 24,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 161
+      },
+      "verify_ms_p50": 19.9883,
+      "cpu_match_ms_p50": 0.0039,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.0425,
+        0.9705,
+        0.9741
+      ],
+      "draft_sum_ms_p50": 2.9871,
+      "draft_rows_mean": [
+        21.13,
+        8.0,
+        7.97
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 1.6658,
+      "tokens_per_req_round": 2.641,
+      "accept_rate_by_depth": [
+        0.7684,
+        0.5383,
+        0.3653
+      ],
+      "cond_accept_by_depth": [
+        0.7684,
+        0.701,
+        0.6782
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          292,
+          204,
+          137
+        ],
+        "cpu_match_seconds": 0.00037430500000000007,
+        "draft_calls_by_depth": [
+          53,
+          53,
+          53
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          51,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          2,
+          53,
+          53
+        ],
+        "draft_rows_by_depth": [
+          5099,
+          379,
+          375
+        ],
+        "draft_seconds_by_depth": [
+          0.05584024000000002,
+          0.05034150399999998,
+          0.050295773999999994
+        ],
+        "eligible_by_depth": [
+          380,
+          291,
+          202
+        ],
+        "post_draft_seconds": 1.0598999999999995e-05,
+        "proposed_by_depth": [
+          380,
+          379,
+          375
+        ],
+        "verification_rounds": 380
+      }
+    },
+    "B16_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        38,
+        38,
+        38
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1088.7287,
+      "wall_ms_p50": 29.4656,
+      "wall_ms_mean": 29.4465,
+      "steady_decode_tok_s_p50": 1444.4518,
+      "cuda_graphs_last": {
+        "cached": 25,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 159
+      },
+      "verify_ms_p50": 26.1258,
+      "cpu_match_ms_p50": 0.005,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.1739,
+        1.0811,
+        1.0806
+      ],
+      "draft_sum_ms_p50": 3.3356,
+      "draft_rows_mean": [
+        42.47,
+        15.97,
+        15.97
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 1.6601,
+      "tokens_per_req_round": 2.6612,
+      "accept_rate_by_depth": [
+        0.7822,
+        0.5284,
+        0.3572
+      ],
+      "cond_accept_by_depth": [
+        0.7822,
+        0.6757,
+        0.6776
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          596,
+          400,
+          269
+        ],
+        "cpu_match_seconds": 0.0004580359999999996,
+        "draft_calls_by_depth": [
+          54,
+          53,
+          53
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          54,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          53,
+          53
+        ],
+        "draft_rows_by_depth": [
+          10203,
+          757,
+          753
+        ],
+        "draft_seconds_by_depth": [
+          0.06500274499999999,
+          0.055803821,
+          0.055757580000000015
+        ],
+        "eligible_by_depth": [
+          762,
+          592,
+          397
+        ],
+        "post_draft_seconds": 1.0470999999999999e-05,
+        "proposed_by_depth": [
+          762,
+          757,
+          753
+        ],
+        "verification_rounds": 762
+      }
+    },
+    "B32_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        36,
+        36,
+        36
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1542.1771,
+      "wall_ms_p50": 38.1415,
+      "wall_ms_mean": 37.902,
+      "steady_decode_tok_s_p50": 2212.9026,
+      "cuda_graphs_last": {
+        "cached": 38,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 166
+      },
+      "verify_ms_p50": 34.2447,
+      "cpu_match_ms_p50": 0.0076,
+      "post_draft_ms_p50": 0.0002,
+      "draft_ms_p50": [
+        1.3804,
+        1.2246,
+        1.2401
+      ],
+      "draft_sum_ms_p50": 3.8451,
+      "draft_rows_mean": [
+        84.0,
+        31.97,
+        31.97
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 1.6376,
+      "tokens_per_req_round": 2.625,
+      "accept_rate_by_depth": [
+        0.7723,
+        0.5184,
+        0.3583
+      ],
+      "cond_accept_by_depth": [
+        0.7723,
+        0.6718,
+        0.6914
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1187,
+          790,
+          540
+        ],
+        "cpu_match_seconds": 0.0005671940000000001,
+        "draft_calls_by_depth": [
+          57,
+          57,
+          56
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          57,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          0,
+          57,
+          56
+        ],
+        "draft_rows_by_depth": [
+          20422,
+          1524,
+          1507
+        ],
+        "draft_seconds_by_depth": [
+          0.080468676,
+          0.06637125300000002,
+          0.06589903700000002
+        ],
+        "eligible_by_depth": [
+          1537,
+          1176,
+          781
+        ],
+        "post_draft_seconds": 1.1930999999999991e-05,
+        "proposed_by_depth": [
+          1537,
+          1524,
+          1507
+        ],
+        "verification_rounds": 1537
+      }
+    },
+    "B64_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        33,
+        33,
+        33
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 1982.3773,
+      "wall_ms_p50": 53.4427,
+      "wall_ms_mean": 53.3956,
+      "steady_decode_tok_s_p50": 3159.6455,
+      "cuda_graphs_last": {
+        "cached": 58,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 177
+      },
+      "verify_ms_p50": 48.9203,
+      "cpu_match_ms_p50": 0.0122,
+      "post_draft_ms_p50": 0.0003,
+      "draft_ms_p50": [
+        1.7145,
+        1.3949,
+        1.4162
+      ],
+      "draft_sum_ms_p50": 4.5256,
+      "draft_rows_mean": [
+        168.39,
+        63.97,
+        63.94
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 1.6384,
+      "tokens_per_req_round": 2.6312,
+      "accept_rate_by_depth": [
+        0.7616,
+        0.5292,
+        0.3578
+      ],
+      "cond_accept_by_depth": [
+        0.7616,
+        0.6947,
+        0.6752
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          2338,
+          1613,
+          1079
+        ],
+        "cpu_match_seconds": 0.0009361330000000005,
+        "draft_calls_by_depth": [
+          62,
+          61,
+          60
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          60,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          2,
+          61,
+          60
+        ],
+        "draft_rows_by_depth": [
+          40825,
+          3048,
+          3016
+        ],
+        "draft_seconds_by_depth": [
+          0.10802972599999999,
+          0.07934126,
+          0.078987238
+        ],
+        "eligible_by_depth": [
+          3070,
+          2322,
+          1598
+        ],
+        "post_draft_seconds": 1.6160999999999983e-05,
+        "proposed_by_depth": [
+          3070,
+          3048,
+          3016
+        ],
+        "verification_rounds": 3070
+      }
+    },
+    "B96_K3": {
+      "repeats": 3,
+      "steady_rounds": [
+        28,
+        28,
+        28
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 2182.4368,
+      "wall_ms_p50": 68.9323,
+      "wall_ms_mean": 68.9501,
+      "steady_decode_tok_s_p50": 3655.3073,
+      "cuda_graphs_last": {
+        "cached": 77,
+        "capture_seconds": 0.0,
+        "captures": 0,
+        "direct": 0,
+        "evictions": 0,
+        "replays": 191
+      },
+      "verify_ms_p50": 63.8639,
+      "cpu_match_ms_p50": 0.0179,
+      "post_draft_ms_p50": 0.0003,
+      "draft_ms_p50": [
+        2.0124,
+        1.5277,
+        1.5166
+      ],
+      "draft_sum_ms_p50": 5.0567,
+      "draft_rows_mean": [
+        249.39,
+        96.0,
+        95.96
+      ],
+      "draft_direct_rate": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "mean_alpha": 1.6247,
+      "tokens_per_req_round": 2.5978,
+      "accept_rate_by_depth": [
+        0.7582,
+        0.5278,
+        0.3488
+      ],
+      "cond_accept_by_depth": [
+        0.7582,
+        0.6953,
+        0.6596
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          3509,
+          2423,
+          1587
+        ],
+        "cpu_match_seconds": 0.0014550659999999999,
+        "draft_calls_by_depth": [
+          67,
+          67,
+          67
+        ],
+        "draft_captures_by_depth": [
+          0,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          65,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          2,
+          67,
+          67
+        ],
+        "draft_rows_by_depth": [
+          61243,
+          4591,
+          4550
+        ],
+        "draft_seconds_by_depth": [
+          0.13524014199999998,
+          0.093376833,
+          0.092049068
+        ],
+        "eligible_by_depth": [
+          4628,
+          3485,
+          2406
+        ],
+        "post_draft_seconds": 2.1046999999999997e-05,
+        "proposed_by_depth": [
+          4628,
+          4591,
+          4550
+        ],
+        "verification_rounds": 4628
+      }
+    }
+  },
+  "part_c_pi_acceptance": {
+    "K0": {
+      "repeats": 1,
+      "steady_rounds": [
+        3069
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 129.0972,
+      "wall_ms_p50": 6.1383,
+      "wall_ms_mean": 6.1393,
+      "steady_decode_tok_s_p50": 162.9127,
+      "cuda_graphs_last": {
+        "cached": 28,
+        "capture_seconds": 0.14583921099999997,
+        "captures": 28,
+        "direct": 28,
+        "evictions": 0,
+        "replays": 3015
+      },
+      "output_tokens": 3087,
+      "seconds": 23.91220861
+    },
+    "K1": {
+      "repeats": 1,
+      "steady_rounds": [
+        1567
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 129.3208,
+      "wall_ms_p50": 12.6332,
+      "wall_ms_mean": 11.9286,
+      "steady_decode_tok_s_p50": 155.1846,
+      "cuda_graphs_last": {
+        "cached": 17,
+        "capture_seconds": 0.010591555999999998,
+        "captures": 17,
+        "direct": 23,
+        "evictions": 0,
+        "replays": 1592
+      },
+      "verify_ms_p50": 11.3799,
+      "cpu_match_ms_p50": 0.0007,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.2645
+      ],
+      "draft_sum_ms_p50": 1.2645,
+      "draft_rows_mean": [
+        1.94
+      ],
+      "draft_direct_rate": [
+        0.9636
+      ],
+      "mean_alpha": 0.9605,
+      "tokens_per_req_round": 1.9566,
+      "accept_rate_by_depth": [
+        0.9605
+      ],
+      "cond_accept_by_depth": [
+        0.9605
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1507,
+          0,
+          0
+        ],
+        "cpu_match_seconds": 0.0024219929999999956,
+        "draft_calls_by_depth": [
+          1585,
+          0,
+          0
+        ],
+        "draft_captures_by_depth": [
+          16,
+          0,
+          0
+        ],
+        "draft_direct_by_depth": [
+          1544,
+          0,
+          0
+        ],
+        "draft_replays_by_depth": [
+          25,
+          0,
+          0
+        ],
+        "draft_rows_by_depth": [
+          104398,
+          0,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          1.910200112,
+          0.0,
+          0.0
+        ],
+        "eligible_by_depth": [
+          1569,
+          0,
+          0
+        ],
+        "post_draft_seconds": 0.00014685500000000595,
+        "proposed_by_depth": [
+          1569,
+          0,
+          0
+        ],
+        "verification_rounds": 1569
+      },
+      "output_tokens": 3087,
+      "seconds": 23.870862327
+    },
+    "K2": {
+      "repeats": 1,
+      "steady_rounds": [
+        1082
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 155.4938,
+      "wall_ms_p50": 14.2688,
+      "wall_ms_mean": 13.5496,
+      "steady_decode_tok_s_p50": 198.8801,
+      "cuda_graphs_last": {
+        "cached": 40,
+        "capture_seconds": 0.016312088,
+        "captures": 40,
+        "direct": 50,
+        "evictions": 0,
+        "replays": 2125
+      },
+      "verify_ms_p50": 12.1949,
+      "cpu_match_ms_p50": 0.0011,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.2652,
+        0.829
+      ],
+      "draft_sum_ms_p50": 2.0942,
+      "draft_rows_mean": [
+        2.8,
+        0.99
+      ],
+      "draft_direct_rate": [
+        0.9621,
+        0.0166
+      ],
+      "mean_alpha": 1.8378,
+      "tokens_per_req_round": 2.8318,
+      "accept_rate_by_depth": [
+        0.9576,
+        0.881
+      ],
+      "cond_accept_by_depth": [
+        0.9576,
+        0.9236
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          1039,
+          955,
+          0
+        ],
+        "cpu_match_seconds": 0.0029357799999999517,
+        "draft_calls_by_depth": [
+          1101,
+          1084,
+          0
+        ],
+        "draft_captures_by_depth": [
+          11,
+          28,
+          0
+        ],
+        "draft_direct_by_depth": [
+          1075,
+          28,
+          0
+        ],
+        "draft_replays_by_depth": [
+          15,
+          1028,
+          0
+        ],
+        "draft_rows_by_depth": [
+          104391,
+          1084,
+          0
+        ],
+        "draft_seconds_by_depth": [
+          1.3289333139999975,
+          0.9027655539999989,
+          0.0
+        ],
+        "eligible_by_depth": [
+          1085,
+          1034,
+          0
+        ],
+        "post_draft_seconds": 0.00010546599999999983,
+        "proposed_by_depth": [
+          1085,
+          1084,
+          0
+        ],
+        "verification_rounds": 1085
+      },
+      "output_tokens": 3087,
+      "seconds": 19.852875809
+    },
+    "K3": {
+      "repeats": 1,
+      "steady_rounds": [
+        852
+      ],
+      "preemptions": 0,
+      "output_tok_s_p50": 170.9361,
+      "wall_ms_p50": 15.7817,
+      "wall_ms_mean": 15.0733,
+      "steady_decode_tok_s_p50": 228.335,
+      "cuda_graphs_last": {
+        "cached": 40,
+        "capture_seconds": 0.016311042000000005,
+        "captures": 40,
+        "direct": 49,
+        "evictions": 0,
+        "replays": 2525
+      },
+      "verify_ms_p50": 12.8718,
+      "cpu_match_ms_p50": 0.0012,
+      "post_draft_ms_p50": 0.0001,
+      "draft_ms_p50": [
+        1.2671,
+        0.8326,
+        0.831
+      ],
+      "draft_sum_ms_p50": 2.9307,
+      "draft_rows_mean": [
+        3.55,
+        0.98,
+        0.98
+      ],
+      "draft_direct_rate": [
+        0.946,
+        0.0164,
+        0.0047
+      ],
+      "mean_alpha": 2.6035,
+      "tokens_per_req_round": 3.5939,
+      "accept_rate_by_depth": [
+        0.9415,
+        0.8655,
+        0.7974
+      ],
+      "cond_accept_by_depth": [
+        0.9415,
+        0.9238,
+        0.9215
+      ],
+      "mtp_totals_last": {
+        "accepted_by_depth": [
+          805,
+          740,
+          681
+        ],
+        "cpu_match_seconds": 0.0028233770000000045,
+        "draft_calls_by_depth": [
+          871,
+          855,
+          854
+        ],
+        "draft_captures_by_depth": [
+          11,
+          4,
+          24
+        ],
+        "draft_direct_by_depth": [
+          840,
+          24,
+          4
+        ],
+        "draft_replays_by_depth": [
+          20,
+          827,
+          826
+        ],
+        "draft_rows_by_depth": [
+          104382,
+          855,
+          854
+        ],
+        "draft_seconds_by_depth": [
+          1.0511103070000007,
+          0.7120309999999999,
+          0.7124184660000004
+        ],
+        "eligible_by_depth": [
+          855,
+          801,
+          739
+        ],
+        "post_draft_seconds": 9.437700000000108e-05,
+        "proposed_by_depth": [
+          855,
+          855,
+          854
+        ],
+        "verification_rounds": 855
+      },
+      "output_tokens": 3087,
+      "seconds": 18.059376269
+    }
+  },
+  "part_d_prefill_mtp": {
+    "L2048_pc0_K0": {
+      "wall_ms_p50": 106.902,
+      "wall_ms_all": [
+        107.22,
+        106.902,
+        106.913,
+        106.8,
+        106.814
+      ]
+    },
+    "L2048_pc0_K1": {
+      "wall_ms_p50": 108.853,
+      "wall_ms_all": [
+        109.236,
+        108.683,
+        109.037,
+        108.802,
+        108.853
+      ],
+      "verify_ms_p50": 106.932,
+      "draft0_ms_p50": 1.883,
+      "draft_sum_ms_p50": 1.883,
+      "draft0_rows": 2048
+    },
+    "L2048_pc0_K3": {
+      "wall_ms_p50": 110.24,
+      "wall_ms_all": [
+        111.201,
+        110.122,
+        110.24,
+        110.202,
+        110.42
+      ],
+      "verify_ms_p50": 106.728,
+      "draft0_ms_p50": 1.889,
+      "draft_sum_ms_p50": 3.507,
+      "draft0_rows": 2048
+    },
+    "L2048_pc1_K0": {
+      "wall_ms_p50": 144.533,
+      "wall_ms_all": [
+        145.086,
+        144.414,
+        144.641,
+        144.487,
+        144.533
+      ]
+    },
+    "L2048_pc1_K1": {
+      "wall_ms_p50": 146.203,
+      "wall_ms_all": [
+        146.259,
+        146.203,
+        146.172,
+        146.41,
+        146.168
+      ],
+      "verify_ms_p50": 144.519,
+      "draft0_ms_p50": 1.447,
+      "draft_sum_ms_p50": 1.447,
+      "draft0_rows": 2048
+    },
+    "L2048_pc1_K3": {
+      "wall_ms_p50": 147.505,
+      "wall_ms_all": [
+        148.043,
+        147.46,
+        147.505,
+        147.476,
+        147.789
+      ],
+      "verify_ms_p50": 144.265,
+      "draft0_ms_p50": 1.425,
+      "draft_sum_ms_p50": 3.03,
+      "draft0_rows": 2048
+    },
+    "L8192_pc0_K0": {
+      "wall_ms_p50": 333.133,
+      "wall_ms_all": [
+        334.033,
+        331.718,
+        333.133,
+        333.367,
+        332.365
+      ]
+    },
+    "L8192_pc0_K1": {
+      "wall_ms_p50": 340.361,
+      "wall_ms_all": [
+        339.838,
+        340.484,
+        340.361,
+        339.817,
+        340.42
+      ],
+      "verify_ms_p50": 333.001,
+      "draft0_ms_p50": 7.18,
+      "draft_sum_ms_p50": 7.18,
+      "draft0_rows": 8192
+    },
+    "L8192_pc0_K3": {
+      "wall_ms_p50": 341.681,
+      "wall_ms_all": [
+        343.456,
+        340.795,
+        342.545,
+        341.681,
+        340.578
+      ],
+      "verify_ms_p50": 332.715,
+      "draft0_ms_p50": 7.164,
+      "draft_sum_ms_p50": 8.871,
+      "draft0_rows": 8192
+    },
+    "L8192_pc1_K0": {
+      "wall_ms_p50": 370.615,
+      "wall_ms_all": [
+        374.191,
+        370.61,
+        370.473,
+        370.615,
+        371.045
+      ]
+    },
+    "L8192_pc1_K1": {
+      "wall_ms_p50": 373.442,
+      "wall_ms_all": [
+        373.935,
+        372.673,
+        373.444,
+        373.206,
+        373.442
+      ],
+      "verify_ms_p50": 371.003,
+      "draft0_ms_p50": 1.997,
+      "draft_sum_ms_p50": 1.997,
+      "draft0_rows": 8192
+    },
+    "L8192_pc1_K3": {
+      "wall_ms_p50": 374.204,
+      "wall_ms_all": [
+        375.727,
+        374.212,
+        374.02,
+        374.204,
+        373.72
+      ],
+      "verify_ms_p50": 370.465,
+      "draft0_ms_p50": 1.781,
+      "draft_sum_ms_p50": 3.457,
+      "draft0_rows": 8192
+    }
+  },
+  "part_e_nsys": {
+    "B1_K0": {
+      "file": "b1_k0.sqlite",
+      "k_depth": 0,
+      "steady_rounds": 39,
+      "round_ms_p50": 6.7359,
+      "gpu_kernel_ms_p50": 5.8732,
+      "gpu_all_ms_p50": 5.8798,
+      "gpu_idle_ms_p50": 0.8551,
+      "gpu_idle_pct_p50": 12.701,
+      "verify_wall_ms_p50": 6.734,
+      "verify_gpu_ms_p50": 5.8732,
+      "verify_idle_ms_p50": 0.8528,
+      "verify_cats_ms_p50": {
+        "attention": 0.1412,
+        "dense_gemm": 3.2581,
+        "gdn": 0.3818,
+        "moe": 2.5209,
+        "mtp_sample": 0.0115,
+        "norm_embed": 0.1264,
+        "other": 0.0735
+      },
+      "inter_step_gap_ms_p50": 0.0019,
+      "i2_crosscheck": {
+        "seconds": 0.488968555,
+        "output_tokens": 64,
+        "output_tok_s": 130.88776230201552,
+        "steps": 64,
+        "preemptions": 0,
+        "steady_rounds": 61,
+        "total_steady_rounds": 63,
+        "wall_ms_p50": 6.7240100000000025,
+        "wall_ms_mean": 6.75292673770492,
+        "cuda_graphs": {
+          "cached": 1,
+          "capture_seconds": 0.009501465,
+          "captures": 1,
+          "direct": 2,
+          "evictions": 0,
+          "replays": 60
+        },
+        "steady_decode_tok_s": 148.72077822608824
+      }
+    },
+    "B1_K3": {
+      "file": "b1_k3.sqlite",
+      "k_depth": 3,
+      "steady_rounds": 12,
+      "round_ms_p50": 12.0376,
+      "gpu_kernel_ms_p50": 10.6162,
+      "gpu_all_ms_p50": 10.6419,
+      "gpu_idle_ms_p50": 1.4365,
+      "gpu_idle_pct_p50": 11.5832,
+      "verify_wall_ms_p50": 9.4291,
+      "verify_gpu_ms_p50": 8.3539,
+      "verify_idle_ms_p50": 1.0581,
+      "verify_cats_ms_p50": {
+        "attention": 0.3506,
+        "dense_gemm": 3.7108,
+        "gdn": 0.444,
+        "moe": 4.3452,
+        "mtp_sample": 0.0158,
+        "norm_embed": 0.1259,
+        "other": 0.3459
+      },
+      "draft_wall_ms_p50": [
+        0.8782,
+        0.8619,
+        0.8584
+      ],
+      "draft_gpu_ms_p50": [
+        0.7699,
+        0.7482,
+        0.7466
+      ],
+      "draft_idle_ms_p50": [
+        0.1038,
+        0.1055,
+        0.1033
+      ],
+      "draft_kernel_counts_p50": [
+        26.0,
+        25.0,
+        25.0
+      ],
+      "inter_phase_gaps_ms_p50": [
+        0.0027,
+        0.0013,
+        0.0009,
+        0.0039
+      ],
+      "sum_inter_phase_gaps_ms_p50": 0.0091,
+      "i2_crosscheck": {
+        "seconds": 0.328026817,
+        "output_tokens": 64,
+        "output_tok_s": 195.10599951954535,
+        "steps": 23,
+        "preemptions": 0,
+        "steady_rounds": 18,
+        "total_steady_rounds": 20,
+        "wall_ms_p50": 12.06104899999999,
+        "wall_ms_mean": 12.138672555555559,
+        "cuda_graphs": {
+          "cached": 3,
+          "capture_seconds": 0.013368630999999999,
+          "captures": 3,
+          "direct": 5,
+          "evictions": 0,
+          "replays": 57
+        },
+        "verify_ms_p50": 9.474649500000002,
+        "verify_ms_mean": 9.572669777777781,
+        "cpu_match_ms_p50": 0.002735,
+        "post_draft_ms_p50": 0.00015999999999999999,
+        "emitted_per_round_mean": 2.9444444444444446,
+        "tokens_per_req_round": 2.9444444444444446,
+        "draft_ms_p50": [
+          0.8749709999999999,
+          0.8567165,
+          0.8529915
+        ],
+        "draft_ms_mean": [
+          0.8955102777777779,
+          0.8580165000000001,
+          0.8084868888888889
+        ],
+        "draft_sum_ms_p50": 2.584679,
+        "draft_rows_mean": [
+          2.9444444444444446,
+          1.0,
+          0.9444444444444444
+        ],
+        "draft_direct_rate": [
+          0.9444444444444444,
+          0.0,
+          0.0
+        ],
+        "mtp_totals": {
+          "accepted_by_depth": [
+            19,
+            14,
+            8
+          ],
+          "cpu_match_seconds": 0.000102929,
+          "draft_calls_by_depth": [
+            21,
+            21,
+            20
+          ],
+          "draft_captures_by_depth": [
+            1,
+            0,
+            1
+          ],
+          "draft_direct_by_depth": [
+            20,
+            1,
+            0
+          ],
+          "draft_replays_by_depth": [
+            0,
+            20,
+            19
+          ],
+          "draft_rows_by_depth": [
+            574,
+            21,
+            20
+          ],
+          "draft_seconds_by_depth": [
+            0.01894786,
+            0.01810278,
+            0.01769041
+          ],
+          "eligible_by_depth": [
+            21,
+            19,
+            14
+          ],
+          "post_draft_seconds": 3.6699999999999996e-06,
+          "proposed_by_depth": [
+            21,
+            21,
+            20
+          ],
+          "verification_rounds": 21
+        },
+        "accept_rate_by_depth": [
+          0.9047619047619048,
+          0.6666666666666666,
+          0.4
+        ],
+        "cond_accept_by_depth": [
+          0.9047619047619048,
+          0.7368421052631579,
+          0.5714285714285714
+        ],
+        "mean_alpha": 1.9523809523809523,
+        "steady_decode_tok_s": 244.78641554154657
+      }
+    },
+    "B4_K0": {
+      "file": "b4_k0.sqlite",
+      "k_depth": 0,
+      "steady_rounds": 39,
+      "round_ms_p50": 10.2113,
+      "gpu_kernel_ms_p50": 9.2137,
+      "gpu_all_ms_p50": 9.2202,
+      "gpu_idle_ms_p50": 1.069,
+      "gpu_idle_pct_p50": 10.4716,
+      "verify_wall_ms_p50": 10.2088,
+      "verify_gpu_ms_p50": 9.2137,
+      "verify_idle_ms_p50": 1.0653,
+      "verify_cats_ms_p50": {
+        "attention": 0.1577,
+        "dense_gemm": 3.8171,
+        "gdn": 0.5813,
+        "moe": 5.3993,
+        "mtp_sample": 0.0132,
+        "norm_embed": 0.1268,
+        "other": 0.1214
+      },
+      "inter_step_gap_ms_p50": 0.0035,
+      "i2_crosscheck": {
+        "seconds": 0.758801705,
+        "output_tokens": 256,
+        "output_tok_s": 337.37404425046725,
+        "steps": 64,
+        "preemptions": 0,
+        "steady_rounds": 61,
+        "total_steady_rounds": 63,
+        "wall_ms_p50": 10.18172500000003,
+        "wall_ms_mean": 10.239247032786892,
+        "cuda_graphs": {
+          "cached": 1,
+          "capture_seconds": 0.012252879,
+          "captures": 1,
+          "direct": 2,
+          "evictions": 0,
+          "replays": 60
+        },
+        "steady_decode_tok_s": 392.86073823443354
+      }
+    },
+    "B4_K3": {
+      "file": "b4_k3.sqlite",
+      "k_depth": 3,
+      "steady_rounds": 15,
+      "round_ms_p50": 19.5255,
+      "gpu_kernel_ms_p50": 18.114,
+      "gpu_all_ms_p50": 18.1398,
+      "gpu_idle_ms_p50": 1.3822,
+      "gpu_idle_pct_p50": 7.0582,
+      "verify_wall_ms_p50": 16.643,
+      "verify_gpu_ms_p50": 15.5577,
+      "verify_idle_ms_p50": 1.0764,
+      "verify_cats_ms_p50": {
+        "attention": 0.3595,
+        "dense_gemm": 4.5567,
+        "gdn": 1.0142,
+        "moe": 10.552,
+        "mtp_sample": 0.0221,
+        "norm_embed": 0.1262,
+        "other": 0.355
+      },
+      "draft_wall_ms_p50": [
+        0.9666,
+        0.9561,
+        0.9523
+      ],
+      "draft_gpu_ms_p50": [
+        0.8578,
+        0.847,
+        0.8466
+      ],
+      "draft_idle_ms_p50": [
+        0.0947,
+        0.1045,
+        0.0955
+      ],
+      "draft_kernel_counts_p50": [
+        28,
+        29,
+        29
+      ],
+      "inter_phase_gaps_ms_p50": [
+        0.0035,
+        0.0019,
+        0.0015,
+        0.0048
+      ],
+      "sum_inter_phase_gaps_ms_p50": 0.0149,
+      "i2_crosscheck": {
+        "seconds": 0.608431004,
+        "output_tokens": 256,
+        "output_tok_s": 420.7543637930719,
+        "steps": 27,
+        "preemptions": 0,
+        "steady_rounds": 17,
+        "total_steady_rounds": 19,
+        "wall_ms_p50": 19.40196899999999,
+        "wall_ms_mean": 19.45288188235294,
+        "cuda_graphs": {
+          "cached": 5,
+          "capture_seconds": 0.013420738000000001,
+          "captures": 5,
+          "direct": 13,
+          "evictions": 0,
+          "replays": 61
+        },
+        "verify_ms_p50": 16.584705000000007,
+        "verify_ms_mean": 16.56411705882353,
+        "cpu_match_ms_p50": 0.004711000000000001,
+        "post_draft_ms_p50": 0.000189,
+        "emitted_per_round_mean": 10.705882352941176,
+        "tokens_per_req_round": 2.676470588235294,
+        "draft_ms_p50": [
+          0.969261,
+          0.956501,
+          0.9526709999999999
+        ],
+        "draft_ms_mean": [
+          0.9681068235294118,
+          0.951056,
+          0.9633855294117647
+        ],
+        "draft_sum_ms_p50": 2.8784330000000002,
+        "draft_rows_mean": [
+          10.705882352941176,
+          3.9411764705882355,
+          3.9411764705882355
+        ],
+        "draft_direct_rate": [
+          1.0,
+          0.058823529411764705,
+          0.0
+        ],
+        "mtp_totals": {
+          "accepted_by_depth": [
+            77,
+            48,
+            32
+          ],
+          "cpu_match_seconds": 0.00020494199999999995,
+          "draft_calls_by_depth": [
+            26,
+            26,
+            26
+          ],
+          "draft_captures_by_depth": [
+            0,
+            2,
+            2
+          ],
+          "draft_direct_by_depth": [
+            26,
+            2,
+            2
+          ],
+          "draft_replays_by_depth": [
+            0,
+            22,
+            22
+          ],
+          "draft_rows_by_depth": [
+            2297,
+            92,
+            90
+          ],
+          "draft_seconds_by_depth": [
+            0.025694180999999996,
+            0.025231474,
+            0.04187867
+          ],
+          "eligible_by_depth": [
+            94,
+            75,
+            48
+          ],
+          "post_draft_seconds": 4.8900000000000015e-06,
+          "proposed_by_depth": [
+            94,
+            92,
+            90
+          ],
+          "verification_rounds": 94
+        },
+        "accept_rate_by_depth": [
+          0.8191489361702128,
+          0.5217391304347826,
+          0.35555555555555557
+        ],
+        "cond_accept_by_depth": [
+          0.8191489361702128,
+          0.64,
+          0.6666666666666666
+        ],
+        "mean_alpha": 1.6702127659574468,
+        "steady_decode_tok_s": 550.5034599235672
+      }
+    },
+    "B16_K0": {
+      "file": "b16_k0.sqlite",
+      "k_depth": 0,
+      "steady_rounds": 39,
+      "round_ms_p50": 17.283,
+      "gpu_kernel_ms_p50": 16.1264,
+      "gpu_all_ms_p50": 16.1328,
+      "gpu_idle_ms_p50": 1.0533,
+      "gpu_idle_pct_p50": 6.1136,
+      "verify_wall_ms_p50": 17.2699,
+      "verify_gpu_ms_p50": 16.1264,
+      "verify_idle_ms_p50": 1.0456,
+      "verify_cats_ms_p50": {
+        "attention": 0.2837,
+        "dense_gemm": 4.7213,
+        "gdn": 1.4143,
+        "moe": 10.9116,
+        "mtp_sample": 0.0198,
+        "norm_embed": 0.127,
+        "other": 0.1135
+      },
+      "inter_step_gap_ms_p50": 0.0046,
+      "i2_crosscheck": {
+        "seconds": 1.465080419,
+        "output_tokens": 1024,
+        "output_tok_s": 698.9377420653385,
+        "steps": 66,
+        "preemptions": 0,
+        "steady_rounds": 59,
+        "total_steady_rounds": 61,
+        "wall_ms_p50": 17.142274000000015,
+        "wall_ms_mean": 16.986420898305084,
+        "cuda_graphs": {
+          "cached": 1,
+          "capture_seconds": 0.011840287,
+          "captures": 1,
+          "direct": 3,
+          "evictions": 0,
+          "replays": 59
+        },
+        "steady_decode_tok_s": 933.3650833022494
+      }
+    },
+    "B16_K3": {
+      "file": "b16_k3.sqlite",
+      "k_depth": 3,
+      "steady_rounds": 15,
+      "round_ms_p50": 30.6369,
+      "gpu_kernel_ms_p50": 29.2498,
+      "gpu_all_ms_p50": 29.2751,
+      "gpu_idle_ms_p50": 1.346,
+      "gpu_idle_pct_p50": 4.417,
+      "verify_wall_ms_p50": 27.17,
+      "verify_gpu_ms_p50": 26.1704,
+      "verify_idle_ms_p50": 1.0063,
+      "verify_cats_ms_p50": {
+        "attention": 0.9183,
+        "dense_gemm": 4.2311,
+        "gdn": 3.4542,
+        "moe": 17.8223,
+        "mtp_sample": 0.0505,
+        "norm_embed": 0.1391,
+        "other": 0.4775
+      },
+      "draft_wall_ms_p50": [
+        1.2091,
+        1.1361,
+        1.1402
+      ],
+      "draft_gpu_ms_p50": [
+        1.0985,
+        1.0266,
+        1.0307
+      ],
+      "draft_idle_ms_p50": [
+        0.1079,
+        0.1083,
+        0.1029
+      ],
+      "draft_kernel_counts_p50": [
+        29,
+        30,
+        30
+      ],
+      "inter_phase_gaps_ms_p50": [
+        0.009,
+        0.0026,
+        0.002,
+        0.0067
+      ],
+      "sum_inter_phase_gaps_ms_p50": 0.0198,
+      "i2_crosscheck": {
+        "seconds": 1.117457729,
+        "output_tokens": 1024,
+        "output_tok_s": 916.3657590129746,
+        "steps": 27,
+        "preemptions": 0,
+        "steady_rounds": 15,
+        "total_steady_rounds": 17,
+        "wall_ms_p50": 30.622952999999953,
+        "wall_ms_mean": 30.510126533333327,
+        "cuda_graphs": {
+          "cached": 5,
+          "capture_seconds": 0.013357139,
+          "captures": 5,
+          "direct": 19,
+          "evictions": 0,
+          "replays": 50
+        },
+        "verify_ms_p50": 27.17572800000001,
+        "verify_ms_mean": 27.005571599999993,
+        "cpu_match_ms_p50": 0.007180000000000001,
+        "post_draft_ms_p50": 0.00021999999999999998,
+        "emitted_per_round_mean": 44.666666666666664,
+        "tokens_per_req_round": 2.7916666666666665,
+        "draft_ms_p50": [
+          1.209941,
+          1.136932,
+          1.1400309999999998
+        ],
+        "draft_ms_mean": [
+          1.2098918,
+          1.1449262,
+          1.1407496666666668
+        ],
+        "draft_sum_ms_p50": 3.486904,
+        "draft_rows_mean": [
+          44.666666666666664,
+          16.0,
+          15.933333333333334
+        ],
+        "draft_direct_rate": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "mtp_totals": {
+          "accepted_by_depth": [
+            297,
+            206,
+            136
+          ],
+          "cpu_match_seconds": 0.00039742300000000016,
+          "draft_calls_by_depth": [
+            26,
+            25,
+            25
+          ],
+          "draft_captures_by_depth": [
+            0,
+            0,
+            4
+          ],
+          "draft_direct_by_depth": [
+            26,
+            7,
+            4
+          ],
+          "draft_replays_by_depth": [
+            0,
+            18,
+            17
+          ],
+          "draft_rows_by_depth": [
+            9187,
+            360,
+            351
+          ],
+          "draft_seconds_by_depth": [
+            0.061777034999999994,
+            0.028203089000000008,
+            0.044930344000000004
+          ],
+          "eligible_by_depth": [
+            365,
+            292,
+            200
+          ],
+          "post_draft_seconds": 6.962000000000002e-06,
+          "proposed_by_depth": [
+            365,
+            360,
+            351
+          ],
+          "verification_rounds": 365
+        },
+        "accept_rate_by_depth": [
+          0.8136986301369863,
+          0.5722222222222222,
+          0.38746438746438744
+        ],
+        "cond_accept_by_depth": [
+          0.8136986301369863,
+          0.7054794520547946,
+          0.68
+        ],
+        "mean_alpha": 1.7506849315068493,
+        "steady_decode_tok_s": 1437.188598503536
+      }
+    },
+    "B32_K0": {
+      "file": "b32_k0.sqlite",
+      "k_depth": 0,
+      "steady_rounds": 41,
+      "round_ms_p50": 22.0195,
+      "gpu_kernel_ms_p50": 20.9932,
+      "gpu_all_ms_p50": 20.9999,
+      "gpu_idle_ms_p50": 1.0077,
+      "gpu_idle_pct_p50": 4.5786,
+      "verify_wall_ms_p50": 22.0016,
+      "verify_gpu_ms_p50": 20.9932,
+      "verify_idle_ms_p50": 0.9983,
+      "verify_cats_ms_p50": {
+        "attention": 0.3938,
+        "dense_gemm": 4.1962,
+        "gdn": 2.7341,
+        "moe": 14.4684,
+        "mtp_sample": 0.0291,
+        "norm_embed": 0.1296,
+        "other": 0.1069
+      },
+      "inter_step_gap_ms_p50": 0.0086,
+      "i2_crosscheck": {
+        "seconds": 2.065571878,
+        "output_tokens": 2048,
+        "output_tok_s": 991.4929719042195,
+        "steps": 68,
+        "preemptions": 0,
+        "steady_rounds": 57,
+        "total_steady_rounds": 59,
+        "wall_ms_p50": 21.90892,
+        "wall_ms_mean": 21.640136842105253,
+        "cuda_graphs": {
+          "cached": 1,
+          "capture_seconds": 0.012174347,
+          "captures": 1,
+          "direct": 6,
+          "evictions": 0,
+          "replays": 56
+        },
+        "steady_decode_tok_s": 1460.5923066951727
+      }
+    },
+    "B32_K3": {
+      "file": "b32_k3.sqlite",
+      "k_depth": 3,
+      "steady_rounds": 19,
+      "round_ms_p50": 39.3371,
+      "gpu_kernel_ms_p50": 37.8927,
+      "gpu_all_ms_p50": 37.9192,
+      "gpu_idle_ms_p50": 1.3133,
+      "gpu_idle_pct_p50": 3.3824,
+      "verify_wall_ms_p50": 35.1184,
+      "verify_gpu_ms_p50": 34.1744,
+      "verify_idle_ms_p50": 0.9618,
+      "verify_cats_ms_p50": {
+        "attention": 1.489,
+        "dense_gemm": 5.1258,
+        "gdn": 6.7392,
+        "moe": 21.3362,
+        "mtp_sample": 0.088,
+        "norm_embed": 0.166,
+        "other": 0.7054
+      },
+      "draft_wall_ms_p50": [
+        1.4019,
+        1.2808,
+        1.2946
+      ],
+      "draft_gpu_ms_p50": [
+        1.2878,
+        1.1669,
+        1.1827
+      ],
+      "draft_idle_ms_p50": [
+        0.1088,
+        0.1063,
+        0.1045
+      ],
+      "draft_kernel_counts_p50": [
+        28,
+        29,
+        29
+      ],
+      "inter_phase_gaps_ms_p50": [
+        0.0088,
+        0.0029,
+        0.0022,
+        0.0117
+      ],
+      "sum_inter_phase_gaps_ms_p50": 0.0278,
+      "i2_crosscheck": {
+        "seconds": 1.677043787,
+        "output_tokens": 2048,
+        "output_tok_s": 1221.1964981925664,
+        "steps": 31,
+        "preemptions": 0,
+        "steady_rounds": 13,
+        "total_steady_rounds": 15,
+        "wall_ms_p50": 39.507861000000034,
+        "wall_ms_mean": 39.207211538461564,
+        "cuda_graphs": {
+          "cached": 9,
+          "capture_seconds": 0.014838811,
+          "captures": 9,
+          "direct": 29,
+          "evictions": 0,
+          "replays": 45
+        },
+        "verify_ms_p50": 35.495925999999955,
+        "verify_ms_mean": 35.182597000000015,
+        "cpu_match_ms_p50": 0.00971,
+        "post_draft_ms_p50": 0.00028000000000000003,
+        "emitted_per_round_mean": 89.15384615384616,
+        "tokens_per_req_round": 2.7860576923076925,
+        "draft_ms_p50": [
+          1.412162,
+          1.281302,
+          1.306672
+        ],
+        "draft_ms_mean": [
+          1.420611230769231,
+          1.2892154615384614,
+          1.301491076923077
+        ],
+        "draft_sum_ms_p50": 4.0001359999999995,
+        "draft_rows_mean": [
+          89.15384615384616,
+          31.923076923076923,
+          31.846153846153847
+        ],
+        "draft_direct_rate": [
+          1.0,
+          0.0,
+          0.07692307692307693
+        ],
+        "mtp_totals": {
+          "accepted_by_depth": [
+            583,
+            411,
+            288
+          ],
+          "cpu_match_seconds": 0.000719341,
+          "draft_calls_by_depth": [
+            29,
+            29,
+            28
+          ],
+          "draft_captures_by_depth": [
+            0,
+            2,
+            6
+          ],
+          "draft_direct_by_depth": [
+            29,
+            10,
+            7
+          ],
+          "draft_replays_by_depth": [
+            0,
+            17,
+            15
+          ],
+          "draft_rows_by_depth": [
+            18365,
+            717,
+            702
+          ],
+          "draft_seconds_by_depth": [
+            0.04421629800000001,
+            0.037087709,
+            0.037079412000000006
+          ],
+          "eligible_by_depth": [
+            726,
+            574,
+            401
+          ],
+          "post_draft_seconds": 7.787999999999999e-06,
+          "proposed_by_depth": [
+            726,
+            717,
+            702
+          ],
+          "verification_rounds": 726
+        },
+        "accept_rate_by_depth": [
+          0.803030303030303,
+          0.5732217573221757,
+          0.41025641025641024
+        ],
+        "cond_accept_by_depth": [
+          0.803030303030303,
+          0.7160278745644599,
+          0.7182044887780549
+        ],
+        "mean_alpha": 1.765840220385675,
+        "steady_decode_tok_s": 2240.2348497768967
+      }
+    }
+  }
+}

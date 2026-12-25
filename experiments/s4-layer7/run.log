@@ -1,0 +1,95 @@
+[S4] GPU: NVIDIA A100-SXM4-80GB, 81920 MiB, 400.00 W, 400.00 W, 620.70.06
+[transformers] PyTorch was not found. Models won't be available and only tokenizers, configuration and file/data utilities can be used.
+[S4] Verified 79 Pi turns (589952 tokens), sha256=09967d9506a0f8c8...
+[S4] Extracted 16 Pi serial turns, lengths=[1812, 11321, 1752, 12234, 1670, 10318, 1815, 8096, 1886, 14401, 1860, 15053, 1854, 10509, 1780, 4993]
+[S4] Prepared 128 W-A prompts, unique lengths=[514]
+
+=== Part A: Pi Coding Fixed-Batch Sweep ===
+  Pi B= 1 K=0: round=6.14ms steady=162.9 tok/s  (33.8s)
+  Pi B= 2 K=0: round=7.55ms steady=265.0 tok/s  (19.2s)
+  Pi B= 4 K=0: round=10.11ms steady=395.8 tok/s  (22.7s)
+  Pi B= 8 K=0: round=13.84ms steady=578.2 tok/s  (28.0s)
+  Pi B=16 K=0: round=20.18ms steady=792.9 tok/s  (40.2s)
+  Pi B=32 K=0: round=28.96ms steady=1105.1 tok/s  (61.0s)
+  Pi B= 1 K=1: round=12.36ms steady=152.5 tok/s ver=11.35 drf=[0.8947] d0_dir=0.88 alpha=0.89 (32.8s)
+  Pi B= 2 K=1: round=15.08ms steady=245.9 tok/s ver=13.74 drf=[1.3312] d0_dir=0.99 alpha=0.85 (19.4s)
+  Pi B= 4 K=1: round=18.98ms steady=401.7 tok/s ver=17.56 drf=[1.4249] d0_dir=1.00 alpha=0.91 (22.8s)
+  Pi B= 8 K=1: round=25.04ms steady=612.7 tok/s ver=23.46 drf=[1.5792] d0_dir=1.00 alpha=0.92 (29.2s)
+  Pi B=16 K=1: round=37.90ms steady=810.3 tok/s ver=35.69 drf=[2.1947] d0_dir=1.00 alpha=0.92 (42.1s)
+  Pi B=32 K=1: round=56.47ms steady=1084.9 tok/s ver=53.20 drf=[3.2611] d0_dir=1.00 alpha=0.91 (64.5s)
+  Pi B= 1 K=2: round=14.01ms steady=190.9 tok/s ver=12.12 drf=[0.9087, 0.8275] d0_dir=0.88 alpha=1.67 (30.1s)
+  Pi B= 2 K=2: round=17.35ms steady=290.5 tok/s ver=15.13 drf=[1.3484, 0.8646] d0_dir=0.97 alpha=1.52 (19.3s)
+  Pi B= 4 K=2: round=22.13ms steady=479.2 tok/s ver=19.72 drf=[1.4385, 0.9296] d0_dir=1.00 alpha=1.65 (22.4s)
+  Pi B= 8 K=2: round=29.65ms steady=699.6 tok/s ver=26.96 drf=[1.5936, 1.0295] d0_dir=1.00 alpha=1.59 (28.4s)
+  Pi B=16 K=2: round=42.96ms steady=1004.0 tok/s ver=39.56 drf=[2.2003, 1.1965] d0_dir=1.00 alpha=1.70 (39.3s)
+  Pi B=32 K=2: round=63.11ms steady=1353.7 tok/s ver=58.27 drf=[3.287, 1.5245] d0_dir=1.00 alpha=1.67 (59.7s)
+  Pi B= 1 K=3: round=15.39ms steady=214.4 tok/s ver=12.76 drf=[0.9025, 0.8292, 0.8282] d0_dir=0.84 alpha=2.30 (29.3s)
+  Pi B= 2 K=3: round=19.47ms steady=311.2 tok/s ver=16.42 drf=[1.3395, 0.8629, 0.8643] d0_dir=0.95 alpha=2.03 (18.9s)
+  Pi B= 4 K=3: round=25.15ms steady=518.9 tok/s ver=21.87 drf=[1.4322, 0.9333, 0.9312] d0_dir=1.00 alpha=2.26 (21.2s)
+  Pi B= 8 K=3: round=33.33ms steady=798.1 tok/s ver=29.64 drf=[1.595, 1.0315, 1.0316] d0_dir=1.00 alpha=2.32 (27.2s)
+  Pi B=16 K=3: round=47.57ms steady=1128.1 tok/s ver=42.95 drf=[2.2143, 1.1873, 1.2191] d0_dir=1.00 alpha=2.35 (37.3s)
+  Pi B=32 K=3: round=68.35ms steady=1570.3 tok/s ver=61.90 drf=[3.3019, 1.5483, 1.5748] d0_dir=1.00 alpha=2.35 (58.2s)
+
+=== Part B: W-A 512-token Sweep (T_0(4B) & High-B Crossover) ===
+  WA B=  1 K=0: round=5.81ms steady=172.1 tok/s  (14.0s)
+  WA B=  2 K=0: round=7.16ms steady=279.2 tok/s  (14.1s)
+  WA B=  4 K=0: round=9.13ms steady=438.4 tok/s  (15.6s)
+  WA B=  8 K=0: round=12.33ms steady=648.8 tok/s  (17.0s)
+  WA B= 16 K=0: round=16.12ms steady=992.5 tok/s  (18.7s)
+  WA B= 32 K=0: round=21.23ms steady=1507.6 tok/s  (21.3s)
+  WA B= 64 K=0: round=28.44ms steady=2250.1 tok/s  (26.7s)
+  WA B= 96 K=0: round=33.72ms steady=2847.0 tok/s  (30.5s)
+  WA B=116 K=0: round=36.85ms steady=3148.0 tok/s  (32.9s)
+  WA B=  1 K=1: round=7.83ms steady=226.6 tok/s ver=7.00 drf=[0.8304] d0_dir=0.77 alpha=0.77 (12.7s)
+  WA B=  4 K=1: round=12.92ms steady=543.1 tok/s ver=11.99 drf=[0.933] d0_dir=1.00 alpha=0.75 (14.2s)
+  WA B=  8 K=1: round=16.91ms steady=846.6 tok/s ver=15.88 drf=[1.0324] d0_dir=1.00 alpha=0.79 (17.0s)
+  WA B= 16 K=1: round=22.15ms steady=1279.0 tok/s ver=20.95 drf=[1.1703] d0_dir=1.00 alpha=0.77 (17.5s)
+  WA B= 32 K=1: round=28.69ms steady=1984.8 tok/s ver=27.31 drf=[1.3519] d0_dir=1.00 alpha=0.78 (19.9s)
+  WA B= 64 K=1: round=39.80ms steady=2866.7 tok/s ver=38.11 drf=[1.6705] d0_dir=1.00 alpha=0.78 (24.1s)
+  WA B= 96 K=1: round=50.77ms steady=3374.1 tok/s ver=48.78 drf=[1.9863] d0_dir=1.00 alpha=0.78 (29.1s)
+  WA B=  1 K=2: round=9.44ms steady=238.3 tok/s ver=7.82 drf=[0.8376, 0.7943] d0_dir=0.72 alpha=1.25 (13.0s)
+  WA B=  4 K=2: round=15.50ms steady=584.2 tok/s ver=13.67 drf=[0.9348, 0.8834] d0_dir=1.00 alpha=1.26 (15.0s)
+  WA B=  8 K=2: round=19.79ms steady=938.5 tok/s ver=17.77 drf=[1.0383, 0.9616] d0_dir=1.00 alpha=1.32 (15.8s)
+  WA B= 16 K=2: round=25.80ms steady=1406.5 tok/s ver=23.53 drf=[1.1758, 1.0857] d0_dir=1.00 alpha=1.27 (16.9s)
+  WA B= 32 K=2: round=33.69ms steady=2168.8 tok/s ver=31.09 drf=[1.3702, 1.2309] d0_dir=1.00 alpha=1.28 (19.9s)
+  WA B= 64 K=2: round=47.50ms steady=3103.3 tok/s ver=44.35 drf=[1.6926, 1.4074] d0_dir=1.00 alpha=1.30 (23.9s)
+  WA B= 96 K=2: round=60.68ms steady=3595.6 tok/s ver=57.14 drf=[1.9969, 1.5267] d0_dir=1.00 alpha=1.27 (28.9s)
+  WA B=  1 K=3: round=10.86ms steady=246.9 tok/s ver=8.44 drf=[0.8431, 0.7984, 0.7981] d0_dir=0.77 alpha=1.68 (13.4s)
+  WA B=  4 K=3: round=17.87ms steady=589.8 tok/s ver=15.16 drf=[0.935, 0.897, 0.8863] d0_dir=1.00 alpha=1.64 (15.1s)
+  WA B=  8 K=3: round=22.96ms steady=928.8 tok/s ver=19.99 drf=[1.0425, 0.9705, 0.9741] d0_dir=1.00 alpha=1.67 (15.5s)
+  WA B= 16 K=3: round=29.47ms steady=1444.5 tok/s ver=26.13 drf=[1.1739, 1.0811, 1.0806] d0_dir=1.00 alpha=1.66 (17.0s)
+  WA B= 32 K=3: round=38.14ms steady=2212.9 tok/s ver=34.24 drf=[1.3804, 1.2246, 1.2401] d0_dir=1.00 alpha=1.64 (19.4s)
+  WA B= 64 K=3: round=53.44ms steady=3159.6 tok/s ver=48.92 drf=[1.7145, 1.3949, 1.4162] d0_dir=1.00 alpha=1.64 (24.3s)
+  WA B= 96 K=3: round=68.93ms steady=3655.3 tok/s ver=63.86 drf=[2.0124, 1.5277, 1.5166] d0_dir=1.00 alpha=1.62 (29.1s)
+
+=== Part C: Pi 16 Serial Acceptance Mode (EOS allowed, max 768) ===
+  Accept K=0: out=3087 tok, e2e=129.1 tok/s, round=6.14ms
+  Accept K=1: out=3087 tok, e2e=129.3 tok/s, round=12.63ms, alpha=0.961, by_depth=[0.9605]
+  Accept K=2: out=3087 tok, e2e=155.5 tok/s, round=14.27ms, alpha=1.838, by_depth=[0.9576, 0.881]
+  Accept K=3: out=3087 tok, e2e=170.9 tok/s, round=15.78ms, alpha=2.603, by_depth=[0.9415, 0.8655, 0.7974]
+
+=== Part D: Prefill MTP Overhead (2K & 8K) ===
+  Prefill L2048_pc0_K0: {'wall_ms_p50': 106.902, 'wall_ms_all': [107.22, 106.902, 106.913, 106.8, 106.814]}
+  Prefill L2048_pc0_K1: {'wall_ms_p50': 108.853, 'wall_ms_all': [109.236, 108.683, 109.037, 108.802, 108.853], 'verify_ms_p50': 106.932, 'draft0_ms_p50': 1.883, 'draft_sum_ms_p50': 1.883, 'draft0_rows': 2048}
+  Prefill L2048_pc0_K3: {'wall_ms_p50': 110.24, 'wall_ms_all': [111.201, 110.122, 110.24, 110.202, 110.42], 'verify_ms_p50': 106.728, 'draft0_ms_p50': 1.889, 'draft_sum_ms_p50': 3.507, 'draft0_rows': 2048}
+  Prefill L2048_pc1_K0: {'wall_ms_p50': 144.533, 'wall_ms_all': [145.086, 144.414, 144.641, 144.487, 144.533]}
+  Prefill L2048_pc1_K1: {'wall_ms_p50': 146.203, 'wall_ms_all': [146.259, 146.203, 146.172, 146.41, 146.168], 'verify_ms_p50': 144.519, 'draft0_ms_p50': 1.447, 'draft_sum_ms_p50': 1.447, 'draft0_rows': 2048}
+  Prefill L2048_pc1_K3: {'wall_ms_p50': 147.505, 'wall_ms_all': [148.043, 147.46, 147.505, 147.476, 147.789], 'verify_ms_p50': 144.265, 'draft0_ms_p50': 1.425, 'draft_sum_ms_p50': 3.03, 'draft0_rows': 2048}
+  Prefill L8192_pc0_K0: {'wall_ms_p50': 333.133, 'wall_ms_all': [334.033, 331.718, 333.133, 333.367, 332.365]}
+  Prefill L8192_pc0_K1: {'wall_ms_p50': 340.361, 'wall_ms_all': [339.838, 340.484, 340.361, 339.817, 340.42], 'verify_ms_p50': 333.001, 'draft0_ms_p50': 7.18, 'draft_sum_ms_p50': 7.18, 'draft0_rows': 8192}
+  Prefill L8192_pc0_K3: {'wall_ms_p50': 341.681, 'wall_ms_all': [343.456, 340.795, 342.545, 341.681, 340.578], 'verify_ms_p50': 332.715, 'draft0_ms_p50': 7.164, 'draft_sum_ms_p50': 8.871, 'draft0_rows': 8192}
+  Prefill L8192_pc1_K0: {'wall_ms_p50': 370.615, 'wall_ms_all': [374.191, 370.61, 370.473, 370.615, 371.045]}
+  Prefill L8192_pc1_K1: {'wall_ms_p50': 373.442, 'wall_ms_all': [373.935, 372.673, 373.444, 373.206, 373.442], 'verify_ms_p50': 371.003, 'draft0_ms_p50': 1.997, 'draft_sum_ms_p50': 1.997, 'draft0_rows': 8192}
+  Prefill L8192_pc1_K3: {'wall_ms_p50': 374.204, 'wall_ms_all': [375.727, 374.212, 374.02, 374.204, 373.72], 'verify_ms_p50': 370.465, 'draft0_ms_p50': 1.781, 'draft_sum_ms_p50': 3.457, 'draft0_rows': 8192}
+
+=== Part E: nsys GPU Timeline Breakdown ===
+  nsys B= 1 K=0: round=6.7359ms gpu_kern=5.8732ms idle=0.8551ms (12.701%) gaps=0.0019
+  nsys B= 1 K=3: round=12.0376ms gpu_kern=10.6162ms idle=1.4365ms (11.5832%) gaps=[0.0027, 0.0013, 0.0009, 0.0039]
+  nsys B= 4 K=0: round=10.2113ms gpu_kern=9.2137ms idle=1.069ms (10.4716%) gaps=0.0035
+  nsys B= 4 K=3: round=19.5255ms gpu_kern=18.114ms idle=1.3822ms (7.0582%) gaps=[0.0035, 0.0019, 0.0015, 0.0048]
+  nsys B=16 K=0: round=17.283ms gpu_kern=16.1264ms idle=1.0533ms (6.1136%) gaps=0.0046
+  nsys B=16 K=3: round=30.6369ms gpu_kern=29.2498ms idle=1.346ms (4.417%) gaps=[0.009, 0.0026, 0.002, 0.0067]
+  nsys B=32 K=0: round=22.0195ms gpu_kern=20.9932ms idle=1.0077ms (4.5786%) gaps=0.0086
+  nsys B=32 K=3: round=39.3371ms gpu_kern=37.8927ms idle=1.3133ms (3.3824%) gaps=[0.0088, 0.0029, 0.0022, 0.0117]
+
+[S4] All done! Saved /workspace/out/s4/results.json

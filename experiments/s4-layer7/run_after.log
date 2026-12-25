@@ -1,0 +1,78 @@
+[S4-after] GPU: NVIDIA A100-SXM4-80GB, 81920 MiB, 400.00 W, 400.00 W, 620.70.06
+
+=== Step 0: flash_packed CUDA Unit Tests ===
+  uniform_q2_k128_s1               splits= 1 max_diff_vs_varlen=0.000000 max_diff_vs_cpu=0.000283 OK
+  uniform_q2_k128_s2               splits= 2 max_diff_vs_varlen=0.000488 max_diff_vs_cpu=0.000341 OK
+  uniform_q4_k257_s1               splits= 1 max_diff_vs_varlen=0.000000 max_diff_vs_cpu=0.000375 OK
+  uniform_q4_k257_s4               splits= 4 max_diff_vs_varlen=0.000244 max_diff_vs_cpu=0.000548 OK
+  uniform_q8_k513_s8               splits= 8 max_diff_vs_varlen=0.000488 max_diff_vs_cpu=0.000275 OK
+  varlen_draft0_s1                 splits= 1 max_diff_vs_varlen=0.000000 max_diff_vs_cpu=0.000479 OK
+  varlen_draft0_s4                 splits= 4 max_diff_vs_varlen=0.000244 max_diff_vs_cpu=0.000401 OK
+  edge_k_lt_maxq_s1                splits= 1 max_diff_vs_varlen=0.000000 max_diff_vs_cpu=0.001400 OK
+  edge_k_lt_maxq_s2                splits= 2 max_diff_vs_varlen=0.000000 max_diff_vs_cpu=0.001425 OK
+  long_12k_b1_q4_s32               splits=32 max_diff_vs_varlen=0.000031 max_diff_vs_cpu=-1.000000 OK
+  long_12k_b4_varlen_s16           splits=16 max_diff_vs_varlen=0.000122 max_diff_vs_cpu=-1.000000 OK
+  hdim128_varlen_s4                splits= 4 max_diff_vs_varlen=0.000244 max_diff_vs_cpu=0.000285 OK
+All 12 flash_packed tests passed!
+[transformers] PyTorch was not found. Models won't be available and only tokenizers, configuration and file/data utilities can be used.
+[S4] Verified 79 Pi turns (589952 tokens), sha256=09967d9506a0f8c8...
+[S4] Extracted 16 Pi serial turns, lengths=[1812, 11321, 1752, 12234, 1670, 10318, 1815, 8096, 1886, 14401, 1860, 15053, 1854, 10509, 1780, 4993]
+[S4] Prepared 128 W-A prompts, unique lengths=[514]
+
+=== Step 1: Real-Model K=3 Direct vs Graph Parity ===
+[Parity] Pi B=4 K=3 direct vs CUDA Graph (256 tokens): exact_match=True
+
+=== Step 2: Pi 16 Serial Acceptance Mode ===
+  Accept K=0: out=3087 tok, e2e=128.7 tok/s, round=6.15ms
+  Accept K=1: out=3190 tok, e2e=171.4 tok/s, round=8.18ms, alpha=0.962, by_depth=[0.9618]
+  Accept K=2: out=3190 tok, e2e=195.2 tok/s, round=9.80ms, alpha=1.842, by_depth=[0.9589, 0.883]
+  Accept K=3: out=3190 tok, e2e=207.0 tok/s, round=11.41ms, alpha=2.612, by_depth=[0.9501, 0.8661, 0.7966]
+
+=== Step 3: Pi Coding Fixed-Batch Sweep (After Fix) ===
+  Pi B= 1 K=0: round=6.15ms steady=162.5 tok/s  (33.5s)
+  Pi B= 2 K=0: round=7.55ms steady=264.8 tok/s  (18.6s)
+  Pi B= 4 K=0: round=10.10ms steady=396.0 tok/s  (22.6s)
+  Pi B= 8 K=0: round=13.81ms steady=579.3 tok/s  (28.6s)
+  Pi B=16 K=0: round=20.16ms steady=793.7 tok/s  (40.6s)
+  Pi B=32 K=0: round=28.95ms steady=1105.3 tok/s  (61.6s)
+  Pi B= 1 K=1: round=8.08ms steady=233.9 tok/s ver=7.26 drf=[0.826] d0_dir=0.00 alpha=0.89 (30.0s)
+  Pi B= 2 K=1: round=10.30ms steady=367.4 tok/s ver=9.43 drf=[0.8696] d0_dir=0.00 alpha=0.89 (17.3s)
+  Pi B= 4 K=1: round=14.13ms steady=536.5 tok/s ver=13.20 drf=[0.9355] d0_dir=0.00 alpha=0.90 (20.8s)
+  Pi B= 8 K=1: round=19.68ms steady=773.1 tok/s ver=18.62 drf=[1.04] d0_dir=0.00 alpha=0.90 (26.2s)
+  Pi B=16 K=1: round=27.52ms steady=1115.2 tok/s ver=26.28 drf=[1.2204] d0_dir=0.00 alpha=0.92 (37.8s)
+  Pi B=32 K=1: round=38.36ms steady=1597.2 tok/s ver=36.75 drf=[1.5819] d0_dir=0.00 alpha=0.91 (57.1s)
+  Pi B= 1 K=2: round=9.68ms steady=273.4 tok/s ver=8.03 drf=[0.8302, 0.8222] d0_dir=0.00 alpha=1.65 (27.5s)
+  Pi B= 2 K=2: round=12.64ms steady=421.6 tok/s ver=10.89 drf=[0.8734, 0.8614] d0_dir=0.00 alpha=1.66 (16.9s)
+  Pi B= 4 K=2: round=17.31ms steady=617.5 tok/s ver=15.43 drf=[0.9424, 0.9322] d0_dir=0.00 alpha=1.67 (20.4s)
+  Pi B= 8 K=2: round=23.66ms steady=902.7 tok/s ver=21.58 drf=[1.0431, 1.0242] d0_dir=0.00 alpha=1.67 (25.3s)
+  Pi B=16 K=2: round=33.23ms steady=1316.8 tok/s ver=30.75 drf=[1.2233, 1.1929] d0_dir=0.00 alpha=1.73 (35.8s)
+  Pi B=32 K=2: round=44.83ms steady=1909.6 tok/s ver=41.69 drf=[1.5878, 1.526] d0_dir=0.00 alpha=1.68 (54.6s)
+  Pi B= 1 K=3: round=11.25ms steady=287.2 tok/s ver=8.76 drf=[0.8266, 0.8203, 0.8164] d0_dir=0.00 alpha=2.23 (26.2s)
+  Pi B= 2 K=3: round=15.08ms steady=412.5 tok/s ver=12.46 drf=[0.878, 0.8627, 0.8639] d0_dir=0.00 alpha=2.11 (16.9s)
+  Pi B= 4 K=3: round=20.12ms steady=643.2 tok/s ver=17.30 drf=[0.9434, 0.9278, 0.925] d0_dir=0.00 alpha=2.23 (20.4s)
+  Pi B= 8 K=3: round=27.29ms steady=945.3 tok/s ver=24.12 drf=[1.0495, 1.0267, 1.0342] d0_dir=0.00 alpha=2.22 (25.3s)
+  Pi B=16 K=3: round=37.17ms steady=1408.5 tok/s ver=33.49 drf=[1.2383, 1.199, 1.2157] d0_dir=0.00 alpha=2.27 (36.7s)
+  Pi B=32 K=3: round=50.28ms steady=2144.3 tok/s ver=45.51 drf=[1.6255, 1.5446, 1.5564] d0_dir=0.00 alpha=2.37 (53.5s)
+
+=== Step 4: W-A 512-token Key Sweep (After Fix) ===
+  WA B= 1 K=0: round=5.83ms steady=171.7 tok/s  (13.4s)
+  WA B= 4 K=0: round=9.11ms steady=439.3 tok/s  (14.8s)
+  WA B=16 K=0: round=16.08ms steady=995.1 tok/s  (18.3s)
+  WA B=32 K=0: round=21.22ms steady=1507.9 tok/s  (21.1s)
+  WA B=64 K=0: round=28.42ms steady=2251.9 tok/s  (26.1s)
+  WA B=96 K=0: round=33.69ms steady=2849.9 tok/s  (31.2s)
+  WA B= 1 K=3: round=10.78ms steady=250.8 tok/s ver=8.38 drf=[0.8014, 0.7955, 0.7965] d0_dir=0.00 alpha=1.70 (12.7s)
+  WA B= 4 K=3: round=17.68ms steady=593.2 tok/s ver=14.94 drf=[0.9012, 0.8771, 0.8827] d0_dir=0.00 alpha=1.62 (14.3s)
+  WA B=16 K=3: round=28.59ms steady=1481.4 tok/s ver=25.25 drf=[1.1003, 1.0741, 1.0754] d0_dir=0.00 alpha=1.65 (16.8s)
+  WA B=32 K=3: round=37.25ms steady=2281.0 tok/s ver=33.46 drf=[1.2753, 1.2304, 1.2383] d0_dir=0.00 alpha=1.66 (19.2s)
+  WA B=64 K=3: round=51.06ms steady=3298.7 tok/s ver=46.72 drf=[1.5087, 1.4113, 1.4186] d0_dir=0.00 alpha=1.63 (23.4s)
+  WA B=96 K=3: round=64.14ms steady=3947.1 tok/s ver=59.34 drf=[1.6139, 1.5102, 1.5193] d0_dir=0.00 alpha=1.64 (27.8s)
+
+=== Step 5: nsys GPU Timeline Breakdown (After Fix) ===
+  nsys pi_B1_K3  : round=12.1311ms ver_gpu=8.5077ms cats={'attention': 0.1625, 'dense_gemm': 3.7165, 'gdn': 0.4576, 'moe': 4.5385, 'mtp_sample': 0.016, 'norm_embed': 0.1239, 'other': 0.3918} drf_gpu=[0.7602, 0.7517, 0.7528]
+  nsys pi_B4_K3  : round=21.3346ms ver_gpu=16.8631ms cats={'attention': 0.5218, 'dense_gemm': 4.6077, 'gdn': 1.0668, 'moe': 11.5646, 'mtp_sample': 0.0224, 'norm_embed': 0.1267, 'other': 0.4023} drf_gpu=[0.8896, 0.8811, 0.8723]
+  nsys pi_B32_K3 : round=204.6749ms ver_gpu=196.9826ms cats={'attention': 19.959, 'dense_gemm': 52.8825, 'gdn': 31.3149, 'moe': 84.5508, 'mtp_sample': 0.0731, 'norm_embed': 1.3357, 'other': 10.4987} drf_gpu=[4.2411, 1.0707, 1.0705]
+  nsys wa_B1_K3  : round=11.8891ms ver_gpu=8.3019ms cats={'attention': 0.1531, 'dense_gemm': 3.707, 'gdn': 0.4451, 'moe': 4.4448, 'mtp_sample': 0.0159, 'norm_embed': 0.1239, 'other': 0.3933} drf_gpu=[0.75, 0.7481, 0.7472]
+  nsys wa_B32_K3 : round=38.3908ms ver_gpu=33.2486ms cats={'attention': 0.4473, 'dense_gemm': 5.2895, 'gdn': 6.6998, 'moe': 21.4463, 'mtp_sample': 0.0881, 'norm_embed': 0.1675, 'other': 0.7524} drf_gpu=[1.2008, 1.1605, 1.1767]
+
+[S4-after] All done! Saved /workspace/out/s4-after/results_after.json
