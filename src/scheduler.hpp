@@ -67,6 +67,17 @@ struct Sequence {
 };
 
 using SequenceIterator = std::list<Sequence>::iterator;
+struct MtpStepTiming {
+    double verify_ms = 0;
+    double cpu_match_ms = 0;
+    double post_draft_ms = 0;
+    int emitted = 0;
+    std::array<double, max_mtp_depth> draft_ms{};
+    std::array<int, max_mtp_depth> draft_rows{};
+    std::array<int, max_mtp_depth> draft_seqs{};
+    std::array<int, max_mtp_depth> draft_direct{};
+    std::array<int, max_mtp_depth> draft_captures{};
+};
 struct ScheduledBatch {
     Batch batch;
     std::vector<SequenceIterator> sampled, owners;
@@ -122,16 +133,20 @@ class Scheduler {
     int next_checkpoint(const Sequence&) const;
     void save_prefix(Sequence&, int boundary, int lookahead, bool states);
     void finish_mtp(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
-                    const Config&, bool ignore_eos);
+                    const Config&, bool ignore_eos, MtpStepTiming* timing = nullptr);
 
 public:
     std::vector<long long> proposed, accepted, eligible;
+    std::vector<double> draft_seconds;
+    std::vector<long long> draft_calls, draft_rows_total, draft_direct, draft_captures,
+        draft_replays;
+    double cpu_match_seconds = 0, post_draft_seconds = 0;
     long long verification_rounds = 0;
     long long preemptions = 0, recomputed_tokens = 0;
     Scheduler(Engine&, int max_rows, int mtp_depth, int prefill_batch_min,
               bool all_boundaries = false);
     void finish_step(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
-                     const Config&, bool ignore_eos);
+                     const Config&, bool ignore_eos, MtpStepTiming* timing = nullptr);
     json prefix_stats() const;
     bool fits(const Request& r) const {
         return !engine.has_attention || required_blocks(r) <= pool_size;

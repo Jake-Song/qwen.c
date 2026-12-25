@@ -798,6 +798,69 @@ __global__ void gate_attention_vec(B* __restrict__ out, const B* __restrict__ pr
     }
 }
 
+// Pack [row][head][d] queries into right-aligned [seq][kv_head][max_q * group][d] for
+// GQA-packed causal split-KV FlashAttention. `runs` holds {first_row, len} pairs per sequence.
+// Requires d % 8 == 0. Grid: (sequences * max_q, ceil(heads / 8)), Block: 256 (8 warps).
+__global__ void pack_flash_q(const B* __restrict__ q, B* __restrict__ q_packed,
+                             const int* __restrict__ runs, int max_q, int heads, int kv_heads,
+                             int d) {
+    const int s = blockIdx.x / max_q;
+    const int slot = blockIdx.x - s * max_q;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.y * 8 + warp;
+    if (h >= heads)
+        return;
+
+    const int group = heads / kv_heads;
+    const int kv_h = h / group;
+    const int g = h - kv_h * group;
+    const int first = runs[2 * s];
+    const int len = runs[2 * s + 1];
+    const int t = slot - (max_q - len);
+    const int d_vecs = d >> 3;
+
+    uint4* dst = reinterpret_cast<uint4*>(
+        q_packed + (((size_t(s) * kv_heads + kv_h) * max_q + slot) * group + g) * d);
+    if (t < 0) {
+        const uint4 zero = make_uint4(0, 0, 0, 0);
+        for (int v = lane; v < d_vecs; v += 32)
+            dst[v] = zero;
+        return;
+    }
+    const uint4* src = reinterpret_cast<const uint4*>(q + (size_t(first + t) * heads + h) * d);
+    for (int v = lane; v < d_vecs; v += 32)
+        dst[v] = src[v];
+}
+
+// Inverse of pack_flash_q: unpack real rows [seq][kv_head][slot * group + g][d] -> [row][head][d].
+// Grid: (sequences * max_q, ceil(heads / 8)), Block: 256 (8 warps).
+__global__ void unpack_flash_o(const B* __restrict__ o_packed, B* __restrict__ out,
+                               const int* __restrict__ runs, int max_q, int heads, int kv_heads,
+                               int d) {
+    const int s = blockIdx.x / max_q;
+    const int slot = blockIdx.x - s * max_q;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int h = blockIdx.y * 8 + warp;
+    if (h >= heads)
+        return;
+
+    const int first = runs[2 * s];
+    const int len = runs[2 * s + 1];
+    const int t = slot - (max_q - len);
+    if (t < 0)
+        return;
+
+    const int group = heads / kv_heads;
+    const int kv_h = h / group;
+    const int g = h - kv_h * group;
+    const int d_vecs = d >> 3;
+    const uint4* src = reinterpret_cast<const uint4*>(
+        o_packed + (((size_t(s) * kv_heads + kv_h) * max_q + slot) * group + g) * d);
+    uint4* dst = reinterpret_cast<uint4*>(out + (size_t(first + t) * heads + h) * d);
+    for (int v = lane; v < d_vecs; v += 32)
+        dst[v] = src[v];
+}
+
 struct ConvolutionTile {
     static constexpr int width = 32;
     int segment, offset, length;

@@ -83,12 +83,14 @@ void flash_attention(const FlashCall& a, cudaStream_t stream) {
     if (!flash_supports(a.head_dim) || a.heads % a.kv_heads)
         throw std::logic_error("unsupported FlashAttention shape");
 
-    const bool single = !a.query_offsets;
+    const bool packed = !a.query_offsets && a.gqa_group > 1;
+    const bool single = !a.query_offsets && !packed;
     const int d = a.head_dim, group = a.heads / a.kv_heads;
     const long token = 2L * a.kv_heads * d;
     auto rounded = [](int x, int m) { return (x + m - 1) / m * m; };
     flash::Flash_fwd_params p{};
     p.is_bf16 = true;
+    p.gqa_group = 1;
     p.q_ptr = const_cast<__nv_bfloat16*>(a.q);
     p.o_ptr = a.out;
     p.k_ptr = const_cast<__nv_bfloat16*>(a.cache);
@@ -124,6 +126,26 @@ void flash_attention(const FlashCall& a, cudaStream_t stream) {
         p.q_head_stride = p.o_head_stride = long(group) * d;
         p.window_size_left = p.window_size_right = -1;
         p.num_splits = a.splits;
+
+        if (a.splits > 1) {
+            p.oaccum_ptr = a.accum;
+            p.softmax_lseaccum_ptr = a.lse_accum;
+        }
+    } else if (packed) {
+        // Multi-query GQA-packed decode/verify: each sequence's queries are right-aligned in
+        // [sequence][kv_head][max_queries * gqa_group][d] so one 64-row tile serves all heads
+        // of a KV head with split-KV parallelism under causal masking.
+        const int packed_q = a.max_queries * a.gqa_group;
+        p.h = a.kv_heads;
+        p.seqlen_q = packed_q;
+        p.q_batch_stride = p.o_batch_stride = long(a.kv_heads) * packed_q * d;
+        p.q_head_stride = p.o_head_stride = long(packed_q) * d;
+        p.q_row_stride = p.o_row_stride = d;
+        p.is_causal = true;
+        p.window_size_left = -1;
+        p.window_size_right = 0;
+        p.num_splits = a.splits;
+        p.gqa_group = a.gqa_group;
 
         if (a.splits > 1) {
             p.oaccum_ptr = a.accum;

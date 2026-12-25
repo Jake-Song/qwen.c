@@ -5,6 +5,9 @@
 #include "mtp.cuh"
 #include "startup_profile.hpp"
 #include <cublas_v2.h>
+#ifdef QWEN_NVTX
+#include <nvtx3/nvToolsExt.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -416,8 +419,9 @@ struct Engine::Impl {
     // slot_pages expands the scheduler's whole group IDs for the attention kernels.
     bool flash;
     int page_group = 1, sms = 0;
-    size_t flash_split_rows = 0;
-    FlashCall flash_single{}, flash_runs{};
+    size_t flash_split_rows = 0, flash_lse_rows = 0, gateup_capacity = 0;
+    FlashCall flash_single{}, flash_packed{}, flash_runs{};
+    const int* flash_packed_runs = nullptr;
     std::vector<std::vector<int>> slot_pages;
     std::vector<int> flash_host;
     Device<int> flash_index;
@@ -619,6 +623,7 @@ struct Engine::Impl {
             gateup_elements = std::max(gateup_elements, (chunk_ws + sizeof(B) - 1) / sizeof(B));
         }
         gateup.allocate(gateup_elements);
+        gateup_capacity = gateup_elements;
         // Chunk workspace occupies idle MoE workspace. Excess chunks can always run recurrently.
         if (enable_delta_chunk)
             delta_capacity =
@@ -635,9 +640,12 @@ struct Engine::Impl {
         logits.allocate(size_t(max_outputs) * c.vocab);
         winners.allocate(size_t(max_outputs) * ceildiv(c.vocab, sample_tile));
         if (flash) {
-            // Block tables, key lengths and query offsets of at most one sequence per row.
-            flash_index.allocate(size_t(max_rows) * (page_stride / page_group + 2) + 1);
-            flash_lse.allocate(size_t(max_rows) * c.heads);
+            const int max_packed_q =
+                (group > 1 && group <= 64 && (c.head_dim & 7) == 0) ? (64 / group) : 1;
+            // Block tables, key lengths, and either query offsets or packed {first, len} pairs.
+            flash_index.allocate(size_t(max_rows) * (page_stride / page_group + 3) + 1);
+            flash_lse_rows = std::max(size_t(max_rows), size_t(max_seqs) * max_packed_q);
+            flash_lse.allocate(flash_lse_rows * c.heads);
             flash_accum.allocate(flash_split_rows * c.head_dim);
             flash_lse_accum.allocate(flash_split_rows);
         } else {
@@ -885,6 +893,9 @@ struct Engine::Impl {
     void plan_flash(const std::vector<Row>& batch) {
         const int n = int(batch.size()), tokens = page_group * page_size;
         const int width = page_stride / page_group, capacity = page_stride * page_size;
+        const int group = c.heads / c.kv_heads;
+        const int max_packed_q =
+            (group > 1 && group <= 64 && (c.head_dim & 7) == 0) ? (64 / group) : 0;
         std::vector<std::pair<int, int>> runs;
 
         for (int i = 0; i < n;) {
@@ -902,12 +913,30 @@ struct Engine::Impl {
         while (singles < runs.size() && runs[singles].second == 1)
             ++singles;
 
-        FlashCall* calls[] = {&flash_single, &flash_runs};
-        size_t starts[2];
-        flash_host.clear();
+        size_t packed_end = 0;
+        int packed_max_q = 0;
+        if (max_packed_q >= 2) {
+            while (packed_end < runs.size() && runs[packed_end].second <= max_packed_q) {
+                packed_max_q = std::max(packed_max_q, runs[packed_end].second);
+                ++packed_end;
+            }
+        }
+        const size_t packed_elems = packed_end * size_t(packed_max_q) * c.qwidth();
+        const bool use_packed = packed_end > singles && 2 * packed_elems <= gateup_capacity &&
+                                packed_end * size_t(packed_max_q) <= flash_lse_rows;
 
-        for (int k = 0; k < 2; ++k) {
-            const size_t begin = k ? singles : 0, end = k ? runs.size() : singles;
+        FlashCall* calls[] = {&flash_single, &flash_packed, &flash_runs};
+        const std::pair<size_t, size_t> ranges[] = {
+            {0, use_packed ? 0 : singles},
+            {0, use_packed ? packed_end : 0},
+            {use_packed ? packed_end : singles, runs.size()},
+        };
+        size_t starts[3];
+        flash_host.clear();
+        flash_packed_runs = nullptr;
+
+        for (int k = 0; k < 3; ++k) {
+            const auto [begin, end] = ranges[k];
             FlashCall& call = *calls[k];
             call = FlashCall{};
             starts[k] = flash_host.size();
@@ -916,19 +945,25 @@ struct Engine::Impl {
                 continue;
 
             const size_t first = runs[begin].first;
-            call.q = work.p + first * c.qwidth();
-            call.out = context.p + first * c.qwidth();
+            call.q = k == 1 ? gateup.p : work.p + first * c.qwidth();
+            call.out = k == 1 ? gateup.p + packed_elems : context.p + first * c.qwidth();
             call.heads = c.heads;
             call.kv_heads = c.kv_heads;
             call.head_dim = c.head_dim;
             call.sequences = int(end - begin);
             call.block_stride = width;
             call.splits = 1;
+            call.gqa_group = k == 1 ? group : 1;
             call.lse = flash_lse.p;
             call.accum = flash_accum.p;
             call.lse_accum = flash_lse_accum.p;
 
-            if (k) {
+            if (k == 1) {
+                for (size_t r = begin; r < end; ++r) {
+                    flash_host.push_back(runs[r].first);
+                    flash_host.push_back(runs[r].second);
+                }
+            } else if (k == 2) {
                 flash_host.push_back(0);
 
                 for (size_t r = begin; r < end; ++r)
@@ -959,7 +994,7 @@ struct Engine::Impl {
 
         flash_index.upload(flash_host.data(), flash_host.size());
 
-        for (int k = 0; k < 2; ++k) {
+        for (int k = 0; k < 3; ++k) {
             FlashCall& call = *calls[k];
 
             if (!call.sequences)
@@ -967,7 +1002,10 @@ struct Engine::Impl {
 
             const int* table = flash_index.p + starts[k];
 
-            if (k) {
+            if (k == 1) {
+                flash_packed_runs = table;
+                table += 2 * call.sequences;
+            } else if (k == 2) {
                 call.query_offsets = table;
                 table += call.sequences + 1;
             }
@@ -981,6 +1019,15 @@ struct Engine::Impl {
             const int splits = flash_splits(flash_single.sequences, c.heads, c.kv_heads,
                                             flash_single.max_keys, c.head_dim, sms);
             flash_single.splits =
+                int(std::max<size_t>(1, std::min<size_t>(splits, flash_split_rows / pairs)));
+        }
+
+        if (flash_packed.sequences) {
+            const size_t pairs =
+                size_t(flash_packed.sequences) * flash_packed.max_queries * c.heads;
+            const int splits = flash_splits(flash_packed.sequences, c.heads, c.kv_heads,
+                                            flash_packed.max_keys, c.head_dim, sms);
+            flash_packed.splits =
                 int(std::max<size_t>(1, std::min<size_t>(splits, flash_split_rows / pairs)));
         }
 
@@ -1009,11 +1056,26 @@ struct Engine::Impl {
         }
 
         if (flash) {
-            for (FlashCall* call : {&flash_single, &flash_runs})
-                if (call->sequences) {
-                    call->cache = kv;
-                    flash_attention(*call, stream);
-                }
+            if (flash_single.sequences) {
+                flash_single.cache = kv;
+                flash_attention(flash_single, stream);
+            }
+            if (flash_packed.sequences) {
+                const dim3 grid(flash_packed.sequences * flash_packed.max_queries,
+                                ceildiv(c.heads, 8));
+                pack_flash_q<<<grid, 256, 0, stream>>>(
+                    work.p, const_cast<B*>(flash_packed.q), flash_packed_runs,
+                    flash_packed.max_queries, c.heads, c.kv_heads, c.head_dim);
+                flash_packed.cache = kv;
+                flash_attention(flash_packed, stream);
+                unpack_flash_o<<<grid, 256, 0, stream>>>(
+                    flash_packed.out, context.p, flash_packed_runs, flash_packed.max_queries,
+                    c.heads, c.kv_heads, c.head_dim);
+            }
+            if (flash_runs.sequences) {
+                flash_runs.cache = kv;
+                flash_attention(flash_runs, stream);
+            }
 
             if ((c.head_dim & 7) == 0) {
                 gate_attention_vec<<<dim3(n, ceildiv(c.heads, 8)), 256, 0, stream>>>(
@@ -1379,7 +1441,7 @@ void Engine::Impl::forward_draft(int n, int count, bool from_target, B* kv) {
 std::vector<long long> Engine::Impl::graph_key(std::initializer_list<long long> head) const {
     std::vector<long long> key(head);
 
-    for (const FlashCall* call : {&flash_single, &flash_runs})
+    for (const FlashCall* call : {&flash_single, &flash_packed, &flash_runs})
         key.insert(key.end(), {call->sequences, call->rows, call->max_queries, call->max_keys,
                                call->splits});
 
@@ -1460,6 +1522,12 @@ size_t Engine::Impl::profile_forward(const Batch& batch, bool has_attention) {
 
 std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
                               std::vector<MoeLayerProfile>* profile, StepPhases* phases) {
+#ifdef QWEN_NVTX
+    struct NvtxScope {
+        explicit NvtxScope(const char* name) { nvtxRangePushA(name); }
+        ~NvtxScope() { nvtxRangePop(); }
+    } _nvtx_step("engine_step");
+#endif
     auto& e = *impl;
     auto& c = e.c;
     int n = b.rows.size(), ns = b.segments.size(), outputs = b.samples.size();
@@ -1532,6 +1600,12 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
 
 std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
                                const std::vector<Sample>& selections, bool from_target) {
+#ifdef QWEN_NVTX
+    struct NvtxScope {
+        explicit NvtxScope(const char* name) { nvtxRangePushA(name); }
+        ~NvtxScope() { nvtxRangePop(); }
+    } _nvtx_draft("engine_draft");
+#endif
     auto& e = *impl;
     int n = rows.size(), count = selections.size();
     if (!n)

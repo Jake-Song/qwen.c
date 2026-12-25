@@ -1,8 +1,21 @@
 #include "scheduler.hpp"
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <numeric>
+#ifdef QWEN_NVTX
+#include <nvtx3/nvToolsExt.h>
+namespace {
+struct NvtxScope {
+    explicit NvtxScope(const char* name) { nvtxRangePushA(name); }
+    ~NvtxScope() { nvtxRangePop(); }
+};
+} // namespace
+#define QWEN_NVTX_SCOPE(name) NvtxScope _nvtx_scope_##__LINE__(name)
+#else
+#define QWEN_NVTX_SCOPE(name) ((void)0)
+#endif
 
 static std::vector<int> tokens(const json& arr, int vocab) {
     if (!arr.is_array())
@@ -100,7 +113,10 @@ Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_ba
       prefill_batch_min(prefill_batch_min), all_boundaries(all_boundaries), slots(engine.slots),
       groups(1 + engine.gdn_groups),
       pool_size(engine.block_count()), pool(pool_size + 1),
-      proposed(std::max(3, mtp_depth)), accepted(proposed.size()), eligible(proposed.size()) {
+      proposed(std::max(3, mtp_depth)), accepted(proposed.size()), eligible(proposed.size()),
+      draft_seconds(proposed.size()), draft_calls(proposed.size()),
+      draft_rows_total(proposed.size()), draft_direct(proposed.size()),
+      draft_captures(proposed.size()), draft_replays(proposed.size()) {
     std::iota(slots.rbegin(), slots.rend(), 0);
     pool[pool_size].prev = pool[pool_size].next = pool_size;
     for (int id = pool_size - 1; id >= 0; --id)
@@ -578,8 +594,10 @@ ScheduledBatch Scheduler::build_batch() {
 }
 
 void Scheduler::finish_step(ScheduledBatch& step, std::vector<int>& tokens,
-                            std::vector<float>* logits, const Config& c, bool ignore_eos) {
-    finish_mtp(step, tokens, logits, c, ignore_eos);
+                            std::vector<float>* logits, const Config& c, bool ignore_eos,
+                            MtpStepTiming* timing) {
+    finish_mtp(step, tokens, logits, c, ignore_eos, timing);
+    const auto prefix_start = std::chrono::steady_clock::now();
     const int block = engine.prefix_block_tokens;
     for (auto [it, start] : step.prefills) {
         const auto& prompt = it->request.prompt;
@@ -597,12 +615,23 @@ void Scheduler::finish_step(ScheduledBatch& step, std::vector<int>& tokens,
                 save_prefix(s, s.position / block, tokens[i], true);
         }
     }
+    if (mtp_depth) {
+        const double prefix_sec =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - prefix_start).count();
+        post_draft_seconds += prefix_sec;
+        if (timing)
+            timing->post_draft_ms += prefix_sec * 1000.0;
+    }
 }
 
 void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
-                           std::vector<float>* logits, const Config& c, bool ignore_eos) {
+                           std::vector<float>* logits, const Config& c, bool ignore_eos,
+                           MtpStepTiming* timing) {
     if (!mtp_depth)
         return;
+    using Clock = std::chrono::steady_clock;
+    const auto match_start = Clock::now();
+    QWEN_NVTX_SCOPE("finish_mtp");
     struct DraftRequest {
         SequenceIterator it;
         int depth, output_index;
@@ -677,8 +706,46 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
         }
         sample += count;
     }
+    const double match_sec = std::chrono::duration<double>(Clock::now() - match_start).count();
+    cpu_match_seconds += match_sec;
+    if (timing) {
+        timing->cpu_match_ms += match_sec * 1000.0;
+        timing->emitted = int(keep.size());
+    }
     for (int d = 0; !rows.empty(); ++d) {
-        auto ids = engine.draft(rows, source, selections, d == 0);
+        const GraphStats g0 = engine.graph_stats();
+        const auto draft_start = Clock::now();
+        std::vector<int> ids;
+        {
+#ifdef QWEN_NVTX
+            static constexpr std::array<const char*, max_mtp_depth> names = {
+                "draft[0]", "draft[1]", "draft[2]", "draft[3]",
+                "draft[4]", "draft[5]", "draft[6]", "draft[7]"};
+            QWEN_NVTX_SCOPE(d < max_mtp_depth ? names[d] : "draft[n]");
+#endif
+            ids = engine.draft(rows, source, selections, d == 0);
+        }
+        const auto draft_end = Clock::now();
+        const GraphStats g1 = engine.graph_stats();
+        const double draft_sec = std::chrono::duration<double>(draft_end - draft_start).count();
+        const long long cap_delta = static_cast<long long>(g1.captures - g0.captures);
+        const long long rep_delta = static_cast<long long>(g1.replays - g0.replays);
+        const long long dir_delta = (cap_delta == 0 && rep_delta == 0) ? 1 : 0;
+        if (d < int(draft_seconds.size())) {
+            draft_seconds[d] += draft_sec;
+            ++draft_calls[d];
+            draft_rows_total[d] += int(rows.size());
+            draft_direct[d] += dir_delta;
+            draft_captures[d] += cap_delta;
+            draft_replays[d] += rep_delta;
+        }
+        if (timing && d < max_mtp_depth) {
+            timing->draft_ms[d] = draft_sec * 1000.0;
+            timing->draft_rows[d] = int(rows.size());
+            timing->draft_seqs[d] = int(selections.size());
+            timing->draft_direct[d] = int(dir_delta);
+            timing->draft_captures[d] = int(cap_delta);
+        }
         std::vector<Row> more;
         std::vector<int> indices;
         std::vector<Sample> pick;
@@ -699,7 +766,12 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
         source.swap(indices);
         selections.swap(pick);
         next.swap(continuing);
+        const double prep_sec = std::chrono::duration<double>(Clock::now() - draft_end).count();
+        cpu_match_seconds += prep_sec;
+        if (timing)
+            timing->cpu_match_ms += prep_sec * 1000.0;
     }
+    const auto post_start = Clock::now();
     // Discard target samples beyond the first rejection before emitting or releasing any slot.
     for (size_t i = 0; i < keep.size(); ++i) {
         size_t j = keep[i];
@@ -714,4 +786,8 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
     step.sampled.resize(keep.size());
     if (logits)
         logits->resize(keep.size() * c.vocab);
+    const double post_sec = std::chrono::duration<double>(Clock::now() - post_start).count();
+    post_draft_seconds += post_sec;
+    if (timing)
+        timing->post_draft_ms += post_sec * 1000.0;
 }

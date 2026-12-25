@@ -291,11 +291,15 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         std::vector<MoeLayerProfile> layer_profile;
         std::vector<float> logits;
         StepPhases phases;
+        MtpStepTiming mtp_timing;
         const double step_start = elapsed();
         auto ids =
             engine.step(b, dump_logits ? &logits : nullptr, profile ? &layer_profile : nullptr,
                         o.profile_phases ? &phases : nullptr);
-        scheduler.finish_step(step, ids, dump_logits ? &logits : nullptr, c, o.ignore_eos);
+        const double verify_end = elapsed();
+        mtp_timing.verify_ms = (verify_end - step_start) * 1000.0;
+        scheduler.finish_step(step, ids, dump_logits ? &logits : nullptr, c, o.ignore_eos,
+                              o.mtp_depth ? &mtp_timing : nullptr);
         double now = elapsed();
         const double step_ms = (now - step_start) * 1000;
 
@@ -331,6 +335,18 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
                     k.enqueue_share.push_back(phases.enqueue_ms / total);
 
                 entry.push_back(phases.enqueue_ms);
+            }
+
+            if (o.mtp_depth) {
+                entry.push_back(mtp_timing.emitted);
+                entry.push_back(mtp_timing.verify_ms);
+                entry.push_back(mtp_timing.cpu_match_ms);
+                entry.push_back(mtp_timing.post_draft_ms);
+                for (int d = 0; d < o.mtp_depth; ++d) {
+                    entry.push_back(mtp_timing.draft_ms[d]);
+                    entry.push_back(mtp_timing.draft_rows[d]);
+                    entry.push_back(mtp_timing.draft_direct[d]);
+                }
             }
 
             trace.push_back(std::move(entry));
@@ -414,7 +430,15 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
         record["mtp"] = {{"verification_rounds", scheduler.verification_rounds},
                          {"proposed_by_depth", scheduler.proposed},
                          {"eligible_by_depth", scheduler.eligible},
-                         {"accepted_by_depth", scheduler.accepted}};
+                         {"accepted_by_depth", scheduler.accepted},
+                         {"cpu_match_seconds", scheduler.cpu_match_seconds},
+                         {"post_draft_seconds", scheduler.post_draft_seconds},
+                         {"draft_seconds_by_depth", scheduler.draft_seconds},
+                         {"draft_calls_by_depth", scheduler.draft_calls},
+                         {"draft_rows_by_depth", scheduler.draft_rows_total},
+                         {"draft_direct_by_depth", scheduler.draft_direct},
+                         {"draft_captures_by_depth", scheduler.draft_captures},
+                         {"draft_replays_by_depth", scheduler.draft_replays}};
     }
     json by_kind = json::object();
 
@@ -453,6 +477,16 @@ static json run(Engine& engine, const Config& c, const Options& o, const std::ve
              {"embed_ms", "full_attention_ms", "delta_net_ms", "moe_after_full_attention_ms",
               "moe_after_delta_net_ms", "head_and_sampling_ms", "host_enqueue_ms"})
             columns.push_back(name);
+
+    if (o.mtp_depth) {
+        for (const char* name : {"emitted", "verify_ms", "cpu_match_ms", "post_draft_ms"})
+            columns.push_back(name);
+        for (int d = 0; d < o.mtp_depth; ++d) {
+            columns.push_back("draft" + std::to_string(d) + "_ms");
+            columns.push_back("draft" + std::to_string(d) + "_rows");
+            columns.push_back("draft" + std::to_string(d) + "_direct");
+        }
+    }
 
     record["step_trace_columns"] = std::move(columns);
     record["step_trace"] = std::move(trace);

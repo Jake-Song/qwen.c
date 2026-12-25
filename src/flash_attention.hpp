@@ -22,9 +22,12 @@ struct FlashCall {
     const int* key_lengths;
     const int* blocks; // cache block indices, [sequence][block_stride]
     int block_stride;
-    // Key splits of a single-row call (see flash_splits). `lse` holds a value per (row, query head);
-    // `accum` and `lse_accum` hold `splits` partial outputs and values per (row, query head).
+    // Key splits of a single-row or GQA-packed call (see flash_splits). When `gqa_group > 1`,
+    // `query_offsets` is null and `q`/`out` have layout [sequence][kv_head][max_queries * gqa_group][dim],
+    // right-aligned within `max_queries` under causal masking. `lse` holds a value per
+    // (sequence, max_queries, query head); `accum` and `lse_accum` hold `splits` partial results.
     int splits;
+    int gqa_group;
     float *lse, *accum, *lse_accum;
 };
 

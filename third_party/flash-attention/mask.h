@@ -114,15 +114,17 @@ struct Mask {
     const int max_seqlen_k, max_seqlen_q;
     const int window_size_left, window_size_right;
     const float alibi_slope;
+    const int gqa_group;
 
     __forceinline__ __device__ Mask(const int max_seqlen_k, const int max_seqlen_q,
                                     const int window_size_left, const int window_size_right,
-                                    const float alibi_slope=0.f)
+                                    const float alibi_slope=0.f, const int gqa_group=1)
         : max_seqlen_k(max_seqlen_k)
         , max_seqlen_q(max_seqlen_q)
         , window_size_left(window_size_left)
         , window_size_right(window_size_right)
-        , alibi_slope(!Has_alibi ? 0.0 : alibi_slope) {
+        , alibi_slope(!Has_alibi ? 0.0 : alibi_slope)
+        , gqa_group(gqa_group) {
     };
 
     // Causal_mask: whether this particular iteration needs causal masking
@@ -169,8 +171,10 @@ struct Mask {
                     #pragma unroll
                     for (int i = 0; i < size<0, 0>(tensor); ++i) {
                         const int row_idx = row_idx_base + i * 8;
-                        const int col_idx_limit_left = std::max(0, row_idx + max_seqlen_k - max_seqlen_q - window_size_left);
-                        const int col_idx_limit_right = std::min(max_seqlen_k, row_idx + 1 + max_seqlen_k - max_seqlen_q + window_size_right);
+                        const int row_tok = gqa_group == 1 ? row_idx : row_idx / gqa_group;
+                        const int max_q_tok = gqa_group == 1 ? max_seqlen_q : max_seqlen_q / gqa_group;
+                        const int col_idx_limit_left = std::max(0, row_tok + max_seqlen_k - max_q_tok - window_size_left);
+                        const int col_idx_limit_right = std::min(max_seqlen_k, row_tok + 1 + max_seqlen_k - max_q_tok + window_size_right);
                         #pragma unroll
                         for (int nj = 0; nj < size<1, 1>(tensor); ++nj) {
                             const int col_idx_base = col_idx_offset + nj * 8;

@@ -82,7 +82,11 @@ class Worker {
                   {"verification_rounds", scheduler.verification_rounds},
                   {"proposed_by_depth", scheduler.proposed},
                   {"eligible_by_depth", scheduler.eligible},
-                  {"accepted_by_depth", scheduler.accepted}}},
+                  {"accepted_by_depth", scheduler.accepted},
+                  {"cpu_match_seconds", scheduler.cpu_match_seconds},
+                  {"post_draft_seconds", scheduler.post_draft_seconds},
+                  {"draft_seconds_by_depth", scheduler.draft_seconds},
+                  {"draft_direct_by_depth", scheduler.draft_direct}}},
                 {"cuda_graphs", graph_counters(engine.graph_stats())},
                 {"mixed_cuda_graphs", graph_counters(engine.mixed_graph_stats())},
                 {"mixed_graph_buckets", options.mixed_graph_buckets}};
