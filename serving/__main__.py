@@ -2,9 +2,9 @@ import argparse
 import sys
 
 import uvicorn
-from transformers import AutoTokenizer
 
 from .app import create_app
+from .tokenizer import load_tokenizer
 
 
 def positive(value):
@@ -50,13 +50,10 @@ def main():
         parser.error("--dispatch-batch must not exceed --stream-buffer")
     worker_command = [args.binary, *argv[split + 1 :], "--model", args.model, "--serve"]
 
-    def tokenizer():
-        return AutoTokenizer.from_pretrained(args.model, local_files_only=True)
-
     app = create_app(
         args.served_model_name,
         worker_command,
-        tokenizer,
+        lambda: load_tokenizer(args.model),
         max_pending=args.max_pending,
         stream_buffer=args.stream_buffer,
         dispatch_batch=args.dispatch_batch,

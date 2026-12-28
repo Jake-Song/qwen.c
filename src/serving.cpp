@@ -1,12 +1,17 @@
 #include "scheduler.hpp"
+#include "spsc_queue.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <deque>
+#include <exception>
 #include <iostream>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <system_error>
+#include <thread>
+#include <variant>
 #include <unistd.h>
 
 namespace {
@@ -33,9 +38,50 @@ struct Counters {
     std::array<double, kinds.size()> engine_seconds{};
     long long decode_rows = 0, draft_rows = 0, prefill_rows = 0, output_tokens = 0;
     // Choosing the batch and admitting waiting requests; writing token events to the API,
-    // including time blocked on a full pipe; reading and handling API commands.
+    // including time blocked on a full pipe; applying parsed commands on this thread.
     double schedule_seconds = 0, output_seconds = 0, input_seconds = 0;
 };
+
+struct Submit {
+    Request request;
+    bool report_queue_time;
+};
+struct Cancel {
+    json id;
+};
+struct Stats {
+    json id;
+};
+struct Invalid {
+    json id;
+    std::string message;
+};
+using Command = std::variant<Submit, Cancel, Stats, Invalid>;
+
+// Only inspect immutable configuration here. Admission depends on live scheduler state.
+Command parse_command(const std::string& line, const Options& options, const Config& config) {
+    json id = nullptr;
+    try {
+        auto command = json::parse(line);
+        id = command.at("id");
+        if (!id.is_string() || id.get_ref<const std::string&>().empty())
+            return Invalid{id, "id must be a nonempty string"};
+
+        const auto op = command.at("op").get<std::string>();
+        if (op == "stats")
+            return Stats{std::move(id)};
+        if (op == "cancel")
+            return Cancel{std::move(id)};
+        if (op == "submit")
+            return Submit{parse_request(command, options, config),
+                          command.value("report_queue_time", false)};
+        return Invalid{id, "unknown op"};
+    } catch (const json::exception& ex) {
+        return Invalid{id, ex.what()};
+    } catch (const std::runtime_error& ex) {
+        return Invalid{id, ex.what()};
+    }
+}
 
 class Worker {
     struct Waiting {
@@ -116,65 +162,42 @@ public:
     bool idle() const { return !scheduler.has_work(); }
     void add_input_time(double seconds) { counters.input_seconds += seconds; }
 
-    void command(const std::string& line) {
-        if (line.find_first_not_of(" \t\r") == std::string::npos)
+    void apply(const Stats& cmd) { emit(stats(cmd.id)); }
+    void apply(const Invalid& cmd) { error(cmd.id, "invalid_request", cmd.message); }
+
+    void apply(const Cancel& cmd) {
+        auto pending = std::find_if(waiting.begin(), waiting.end(),
+                                    [&](const Waiting& w) { return w.request.id == cmd.id; });
+        if (pending != waiting.end())
+            waiting.erase(pending);
+        else if (!scheduler.cancel(cmd.id))
+            return; // Late disconnect after a finish.
+        finish(cmd.id, "cancelled");
+        admit_waiting();
+    }
+
+    void apply(Submit&& cmd) {
+        auto& r = cmd.request;
+        if (scheduler.contains(r.id) ||
+            std::any_of(waiting.begin(), waiting.end(),
+                        [&](const Waiting& w) { return w.request.id == r.id; })) {
+            error(r.id, "invalid_request", "duplicate id");
             return;
-
-        json id = nullptr;
-        // Only protocol/validation errors are recoverable. A failed GPU admission or step
-        // terminates the worker so the gateway can fail every outstanding request.
-        try {
-            auto command = json::parse(line);
-            id = command.at("id");
-
-            if (!id.is_string() || id.get_ref<const std::string&>().empty())
-                throw std::runtime_error("id must be a nonempty string");
-
-            const auto op = command.at("op").get<std::string>();
-            if (op == "stats") {
-                emit(stats(id));
-                return;
-            }
-
-            auto pending = std::find_if(waiting.begin(), waiting.end(),
-                                        [&](const Waiting& w) { return w.request.id == id; });
-            if (op == "cancel") {
-                if (pending != waiting.end())
-                    waiting.erase(pending);
-                else if (!scheduler.cancel(id))
-                    return; // Late disconnect after a finish.
-                finish(id, "cancelled");
-            } else if (op == "submit") {
-                if (pending != waiting.end() || scheduler.contains(id))
-                    throw std::runtime_error("duplicate id");
-
-                auto r = parse_request(command, options, config);
-                if (r.limit && !scheduler.fits(r))
-                    throw std::runtime_error("request exceeds the entire KV pool");
-
-                if (r.limit &&
-                    int(waiting.size()) + scheduler.suspended_count() >= options.max_waiting) {
-                    error(id, "queue_full", "worker waiting queue is full");
-                    return;
-                }
-
-                bool report = command.value("report_queue_time", false);
-                emit({{"type", "accepted"}, {"id", id}});
-                if (r.limit)
-                    waiting.push_back({std::move(r), Clock::now(), report});
-                else
-                    finish(id, "length");
-            } else {
-                throw std::runtime_error("unknown op");
-            }
-        } catch (const json::exception& ex) {
-            error(id, "invalid_request", ex.what());
+        }
+        if (r.limit && !scheduler.fits(r)) {
+            error(r.id, "invalid_request", "request exceeds the entire KV pool");
             return;
-        } catch (const std::runtime_error& ex) {
-            error(id, "invalid_request", ex.what());
+        }
+        if (r.limit && int(waiting.size()) + scheduler.suspended_count() >= options.max_waiting) {
+            error(r.id, "queue_full", "worker waiting queue is full");
             return;
         }
 
+        emit({{"type", "accepted"}, {"id", r.id}});
+        if (r.limit)
+            waiting.push_back({std::move(r), Clock::now(), cmd.report_queue_time});
+        else
+            finish(r.id, "length");
         admit_waiting();
     }
 
@@ -221,82 +244,132 @@ public:
     }
 };
 
-// Drain a bounded burst of queued input between GPU steps. Only the first poll on an
-// idle worker may block, even if a command is fragmented or the last job was cancelled.
+// Publish complete lines from the same read together, without waiting for more input.
+// A long prompt can span any number of reads. No parser work runs on the engine thread.
 class Input {
-    std::string partial;
-    size_t line_limit;
-    bool discarding = false;
+    static constexpr size_t max_commands = 16;
+    using Commands = std::vector<Command>;
+    SpscQueue<Commands, 16> queue;
+    const Options& options;
+    const Config& config;
+    int stop_fd;
+    std::thread reader;
+    std::exception_ptr failure;
+    Commands current;
+    size_t next = 0;
+
+    void read_commands() {
+        const size_t line_limit = 16 * size_t(options.context) + 65536;
+        std::string partial;
+        bool discarding = false;
+        pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {stop_fd, POLLIN, 0}};
+        for (;;) {
+            if (poll(fds, 2, -1) < 0) {
+                if (errno == EINTR)
+                    continue;
+                throw std::system_error(errno, std::generic_category(), "poll stdin");
+            }
+            if (fds[1].revents)
+                return;
+
+            char data[65536];
+            ssize_t count = read(STDIN_FILENO, data, sizeof(data));
+            if (count < 0) {
+                if (errno == EINTR)
+                    continue;
+                throw std::system_error(errno, std::generic_category(), "read stdin");
+            }
+            // Treat EOF as a final delimiter for a command without a trailing newline.
+            if (!count)
+                data[0] = '\n';
+            const char* end = data + (count ? count : 1);
+            Commands batch;
+            for (const char* p = data; p != end;) {
+                const char* nl = std::find(p, end, '\n');
+                if (!discarding && partial.size() + size_t(nl - p) > line_limit) {
+                    batch.emplace_back(Invalid{nullptr, "worker command exceeds line limit"});
+                    partial.clear();
+                    discarding = true;
+                }
+                if (!discarding)
+                    partial.append(p, nl);
+                if (nl != end) {
+                    if (!discarding && partial.find_first_not_of(" \t\r") != std::string::npos)
+                        batch.push_back(parse_command(partial, options, config));
+                    partial.clear();
+                    discarding = false;
+                }
+                if (batch.size() == max_commands) {
+                    if (!queue.push(std::move(batch)))
+                        return;
+                    batch.clear();
+                }
+                if (nl == end)
+                    break;
+                p = nl + 1;
+            }
+            if (!batch.empty() && !queue.push(std::move(batch)))
+                return;
+            if (!count)
+                break;
+        }
+        queue.push({}); // Empty batch marks EOF, in order after every parsed command.
+    }
 
 public:
     bool eof = false;
-    explicit Input(int context) : line_limit(16 * size_t(context) + 65536) {}
-    void receive(Worker& worker) {
-        constexpr int max_reads = 4; // At most 256 KiB, even under continuous input.
-        constexpr auto budget = std::chrono::milliseconds(3);
-        const auto deadline = Clock::now() + budget;
-        for (int i = 0; i < max_reads; ++i) {
-            if (!read_chunk(worker, i == 0 && worker.idle() ? -1 : 0))
-                break;
-            // Finish parsing each chunk before checking this soft time limit.
-            if (Clock::now() >= deadline)
-                break;
+    Input(const Options& options, const Config& config)
+        : options(options), config(config), stop_fd(eventfd(0, EFD_CLOEXEC)) {
+        if (stop_fd < 0)
+            throw std::system_error(errno, std::generic_category(), "eventfd");
+        try {
+            reader = std::thread([this] {
+                try {
+                    read_commands();
+                } catch (...) {
+                    failure = std::current_exception();
+                    queue.push({});
+                }
+            });
+        } catch (...) {
+            close(stop_fd);
+            throw;
         }
     }
 
-private:
-    bool read_chunk(Worker& worker, int timeout) {
-        pollfd fd{STDIN_FILENO, POLLIN, 0};
-        int ready = poll(&fd, 1, timeout);
-        if (ready < 0) {
-            if (errno == EINTR)
-                return false;
-            throw std::system_error(errno, std::generic_category(), "poll stdin");
-        }
-        if (!ready)
-            return false;
+    ~Input() {
+        // A failed engine step must also interrupt a full queue or a silent stdin.
+        queue.stop_producer();
+        while (eventfd_write(stop_fd, 1) < 0 && errno == EINTR) {}
+        reader.join();
+        close(stop_fd);
+    }
 
-        char data[65536];
-        ssize_t count = read(fd.fd, data, sizeof(data));
-        if (count < 0) {
-            if (errno == EINTR)
-                return false;
-            throw std::system_error(errno, std::generic_category(), "read stdin");
-        }
-        if (!count) {
-            eof = true;
-            if (!discarding)
-                worker.command(partial);
-            return false;
-        }
-
-        const char* end = data + count;
-        for (const char* p = data; p != end;) {
-            const char* nl = std::find(p, end, '\n');
-            if (!discarding && partial.size() + size_t(nl - p) > line_limit) {
-                error(nullptr, "invalid_request", "worker command exceeds line limit");
-                partial.clear();
-                discarding = true;
+    void receive(Worker& worker) {
+        for (size_t i = 0; i < max_commands; ++i) {
+            if (next == current.size()) {
+                auto batch = queue.pop(i == 0 && worker.idle());
+                if (!batch)
+                    return;
+                if (batch->empty()) {
+                    if (failure)
+                        std::rethrow_exception(failure);
+                    eof = true;
+                    return;
+                }
+                current = std::move(*batch);
+                next = 0;
             }
-            if (!discarding)
-                partial.append(p, nl);
-            if (nl == end)
-                break;
-
-            if (!discarding)
-                worker.command(partial);
-            partial.clear();
-            discarding = false;
-            p = nl + 1;
+            std::visit([&](auto&& cmd) { worker.apply(std::move(cmd)); },
+                       std::move(current[next++]));
         }
-        return true;
     }
 };
 } // namespace
 
 void serve(Engine& engine, const Config& config, const Options& options) {
     Worker worker(engine, config, options);
-    Input input(options.context);
+    Input input(options, config);
     emit({{"type", "ready"},
           {"slots", engine.slots},
           {"pages", engine.pages},
@@ -305,7 +378,6 @@ void serve(Engine& engine, const Config& config, const Options& options) {
     std::cout.flush();
     while (!input.eof || !worker.idle()) {
         if (!input.eof) {
-            // An idle worker blocks in poll until a command arrives; only busy reads delay a step.
             const bool busy = !worker.idle();
             auto start = Clock::now();
             input.receive(worker);

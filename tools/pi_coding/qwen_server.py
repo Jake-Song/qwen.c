@@ -4,45 +4,17 @@ import argparse
 import asyncio
 import json
 import time
-from types import MappingProxyType
 
 import uvicorn
 from fastapi.responses import StreamingResponse
 from jinja2 import TemplateError
 from tokenizers.decoders import DecodeStream
-from transformers import AutoTokenizer
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.tool_parsers.qwen3_engine_tool_parser import Qwen3EngineToolParser
 
 from serving.app import Completion, create_app, error_response, sse
+from serving.tokenizer import load_tokenizer
 from serving.worker import ServiceError
-
-
-class PiTokenizer:
-    """Share read-only metadata across per-request parsers for one fixed model."""
-
-    def __init__(self, tokenizer):
-        self._tokenizer = tokenizer
-        # The backend materializes a new Python dictionary on every get_vocab().
-        self._vocab = MappingProxyType(tokenizer.get_vocab())
-        self.all_special_tokens = tuple(tokenizer.all_special_tokens)
-        self.all_special_ids = tuple(tokenizer.all_special_ids)
-
-    def get_vocab(self):
-        return self._vocab
-
-    def __getattr__(self, name):
-        return getattr(self._tokenizer, name)
-
-    def __len__(self):
-        return len(self._tokenizer)
-
-    def __call__(self, *args, **kwargs):
-        return self._tokenizer(*args, **kwargs)
-
-
-def load_tokenizer(model):
-    return PiTokenizer(AutoTokenizer.from_pretrained(model, local_files_only=True))
 
 
 def prompt_ids(tokenizer, body):

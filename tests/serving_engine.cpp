@@ -2,8 +2,10 @@
 #include "engine.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <stdexcept>
 #include <thread>
+#include <unistd.h>
 
 constexpr int fixture_vocab = 7;
 
@@ -159,6 +161,12 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>* logits,
                 logits->push_back(float((state >> (8 * v)) & 255));
     }
 
+    if (const char* gate = std::getenv("QWEN_TEST_FAIL_STEP_FD")) {
+        char signal;
+        if (read(std::stoi(gate), &signal, 1) != 1)
+            throw std::runtime_error("test gate closed");
+        throw std::runtime_error("test step failure");
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(12));
     return output;
 }

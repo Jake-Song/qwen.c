@@ -2,7 +2,7 @@ CXX := $(shell command -v g++-12 2>/dev/null || command -v g++)
 NVCC ?= nvcc
 ARCH ?= 80
 CPPFLAGS := -Isrc -Ithird_party
-CXXFLAGS := -std=c++17 -O3 -Wall -Wextra -MMD -MP
+CXXFLAGS := -std=c++17 -pthread -O3 -Wall -Wextra -MMD -MP
 NVFLAGS := -std=c++17 -O3 -lineinfo -ccbin $(CXX) -gencode arch=compute_$(ARCH),code=sm_$(ARCH) -MMD -MP
 # FlashAttention 2's split-KV forward kernels (--flash-attention) with CUTLASS from the submodule
 # and stand-ins for the PyTorch headers they include, built with FlashAttention's own nvcc flags
@@ -18,7 +18,7 @@ OBJ := build/checkpoint.o build/main.o build/scheduler.o build/serving.o build/e
 	build/flash_attention.o $(FLASH_OBJ)
 
 qwen35: $(OBJ)
-	$(NVCC) -ccbin $(CXX) $^ -lcublas -o $@
+	$(NVCC) -ccbin $(CXX) -Xcompiler -pthread $^ -lcublas -o $@
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@

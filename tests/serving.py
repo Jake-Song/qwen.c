@@ -204,6 +204,109 @@ async def check_native(command):
             await proc.wait()
 
 
+def check_input_burst(command):
+    # Wrap the ring repeatedly while a decode is active, then drain a final unterminated line.
+    start = b'{"op":"submit","id":"run","input_ids":[6],"max_new_tokens":5}\n'
+    burst = b"".join(
+        b'{"op":"submit","id":"%d","input_ids":[1],"max_new_tokens":0}\n' % i
+        for i in range(1024)
+    )
+    bad = b"\n \t\r\n{\n" + b"x" * 70000 + b"\n"
+    last = b'{"op":"submit","id":"last","input_ids":[6],"max_new_tokens":2}'
+    proc = subprocess.run(
+        command, input=start + burst + bad + last, stdout=subprocess.PIPE, check=True, timeout=15
+    )
+    events = [json.loads(line) for line in proc.stdout.splitlines()]
+    accepted = [e["id"] for e in events if e["type"] == "accepted"]
+    assert accepted == ["run", *map(str, range(1024)), "last"]
+    errors = [e for e in events if e["type"] == "error"]
+    assert len(errors) == 2 and all(e["code"] == "invalid_request" for e in errors)
+    assert "line limit" in errors[1]["message"]
+    tokens = [e["id"] for e in events if e["type"] == "token"]
+    assert tokens == ["run"] * 5 + ["last"] * 2
+    # Each step gets a turn even when the producer can continuously refill the ring.
+    count = 0
+    for e in events:
+        if e["type"] == "accepted":
+            count += 1
+        if e["type"] == "token" and e["id"] == "run":
+            assert count <= 16
+            count = 0
+    assert events[-1] == {"type": "finish", "id": "last", "reason": "length"}
+
+
+async def check_input_shutdown(command, saturate):
+    # Hold the mock engine in step() while the reader drains several pipe capacities.
+    # Fail that step with stdin still open, both with an idle reader and a full ring.
+    gate, release = os.pipe()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            pipesize=4096,
+            pass_fds=(gate,),
+            env=dict(os.environ, QWEN_TEST_FAIL_STEP_FD=str(gate)),
+        )
+        try:
+            assert json.loads(await proc.stdout.readline())["type"] == "ready"
+            proc.stdin.transport.set_write_buffer_limits(high=0)
+            proc.stdin.write(b'{"op":"submit","id":"a","input_ids":[6],"max_new_tokens":2}\n')
+            assert json.loads(await proc.stdout.readline())["type"] == "accepted"
+            proc.stdin.write(b'{"op":"stats","id":"probe"}' + b" " * 65000 + b"\n")
+            await proc.stdin.drain()
+            if saturate:
+                proc.stdin.write(b'{"op":"stats","id":"s"}\n' * 1024)
+                await asyncio.sleep(0.05)
+                assert proc.stdin.transport.get_write_buffer_size() > 0
+            os.write(release, b"x")
+            assert await proc.wait() == 1
+            assert b"test step failure" in await proc.stderr.read()
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            proc.stdin.close()
+    finally:
+        os.close(gate)
+        os.close(release)
+
+
+def check_tokenizer_cache():
+    from unittest.mock import MagicMock, patch
+
+    from serving.tokenizer import AutoTokenizer, load_tokenizer
+
+    raw = MagicMock(all_special_tokens=["<end>"], all_special_ids=[7])
+    raw.get_vocab.return_value = {"word": 3, "<end>": 7}
+    other = MagicMock()
+    other.get_vocab.return_value = {"word": 42}
+    with patch.object(AutoTokenizer, "from_pretrained", side_effect=[raw, other]) as load:
+        tokenizer = load_tokenizer("fixture")
+        load.assert_called_once_with("fixture", local_files_only=True)
+        second = load_tokenizer("other")
+
+    vocab = tokenizer.get_vocab()
+    assert vocab == {"word": 3, "<end>": 7}
+    assert tokenizer.get_vocab() is vocab
+    raw.get_vocab.assert_called_once_with()
+    try:
+        vocab["word"] = 9
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("cached vocabulary must be read-only")
+    assert tokenizer.all_special_tokens == ("<end>",)
+    assert tokenizer.all_special_ids == (7,)
+    assert tokenizer.backend_tokenizer is raw.backend_tokenizer
+    assert tokenizer.apply_chat_template is raw.apply_chat_template
+    assert len(tokenizer) == len(raw)
+    assert tokenizer("word") is raw.return_value
+    assert second.get_vocab()["word"] == 42
+    assert tokenizer.get_vocab()["word"] == 3
+
+
 def tokenizer_fixture():
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
@@ -610,6 +713,9 @@ def main():
         asyncio.run(check_stream_preemption(command))
         asyncio.run(check_native(command + ["--mtp-k", "3"]))
         asyncio.run(check_native(command))
+        check_input_burst(command)
+        for saturate in (False, True):
+            asyncio.run(asyncio.wait_for(check_input_shutdown(command, saturate), timeout=10))
         check_parity(command[0], "fixture")
         from prefix_cache import check_logits
         from prefix_cache import command as prefix_command
@@ -628,6 +734,7 @@ def main():
             import sys
 
             sys.path.insert(0, str(ROOT))
+            check_tokenizer_cache()
             asyncio.run(check_http(command))
             asyncio.run(check_coalescing(command))
             asyncio.run(check_http_cache(command))
