@@ -144,6 +144,13 @@ async def check_native(command):
         assert ready["slots"] == 2
         await submit("a", [6], 220)
         await until("token", "a")
+        # A frame spanning two reads must not block an active decode while incomplete.
+        proc.stdin.write(b'{"op":"stats","id":' + b" " * 65536)
+        await proc.stdin.drain()
+        await until("token", "a")
+        proc.stdin.write(b'"fragment"}\n')
+        await proc.stdin.drain()
+        assert (await until("stats", "fragment"))["running"] == 1
         await submit("b", [6], 220)
         await until("token", "b")
         await send("stats", "active")

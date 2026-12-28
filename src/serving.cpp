@@ -221,8 +221,8 @@ public:
     }
 };
 
-// Read at most one chunk per GPU step. A fragmented command never stalls active decodes,
-// and a continuous stream of new commands cannot monopolize the scheduler.
+// Drain a bounded burst of queued input between GPU steps. Only the first poll on an
+// idle worker may block, even if a command is fragmented or the last job was cancelled.
 class Input {
     std::string partial;
     size_t line_limit;
@@ -232,28 +232,42 @@ public:
     bool eof = false;
     explicit Input(int context) : line_limit(16 * size_t(context) + 65536) {}
     void receive(Worker& worker) {
+        constexpr int max_reads = 4; // At most 256 KiB, even under continuous input.
+        constexpr auto budget = std::chrono::milliseconds(3);
+        const auto deadline = Clock::now() + budget;
+        for (int i = 0; i < max_reads; ++i) {
+            if (!read_chunk(worker, i == 0 && worker.idle() ? -1 : 0))
+                break;
+            // Finish parsing each chunk before checking this soft time limit.
+            if (Clock::now() >= deadline)
+                break;
+        }
+    }
+
+private:
+    bool read_chunk(Worker& worker, int timeout) {
         pollfd fd{STDIN_FILENO, POLLIN, 0};
-        int ready = poll(&fd, 1, worker.idle() ? -1 : 0);
+        int ready = poll(&fd, 1, timeout);
         if (ready < 0) {
             if (errno == EINTR)
-                return;
+                return false;
             throw std::system_error(errno, std::generic_category(), "poll stdin");
         }
         if (!ready)
-            return;
+            return false;
 
         char data[65536];
         ssize_t count = read(fd.fd, data, sizeof(data));
         if (count < 0) {
             if (errno == EINTR)
-                return;
+                return false;
             throw std::system_error(errno, std::generic_category(), "read stdin");
         }
         if (!count) {
             eof = true;
             if (!discarding)
                 worker.command(partial);
-            return;
+            return false;
         }
 
         const char* end = data + count;
@@ -275,6 +289,7 @@ public:
             discarding = false;
             p = nl + 1;
         }
+        return true;
     }
 };
 } // namespace

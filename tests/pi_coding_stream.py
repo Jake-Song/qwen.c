@@ -21,6 +21,31 @@ with patch.dict(
 
 
 class PiStreamTest(unittest.IsolatedAsyncioTestCase):
+    def test_tokenizer_metadata_is_cached_per_model(self):
+        raw = MagicMock(all_special_tokens=["<end>"], all_special_ids=[7])
+        raw.get_vocab.return_value = {"word": 3, "<end>": 7}
+        with patch.object(qwen_server.AutoTokenizer, "from_pretrained", return_value=raw) as load:
+            tokenizer = qwen_server.load_tokenizer("fixture")
+            load.assert_called_once_with("fixture", local_files_only=True)
+
+        vocab = tokenizer.get_vocab()
+        self.assertEqual(vocab, {"word": 3, "<end>": 7})
+        self.assertIs(tokenizer.get_vocab(), vocab)
+        raw.get_vocab.assert_called_once_with()
+        with self.assertRaises(TypeError):
+            vocab["word"] = 9
+        self.assertEqual(tokenizer.all_special_tokens, ("<end>",))
+        self.assertEqual(tokenizer.all_special_ids, (7,))
+        self.assertIs(tokenizer.backend_tokenizer, raw.backend_tokenizer)
+        self.assertIs(tokenizer.apply_chat_template, raw.apply_chat_template)
+        self.assertEqual(len(tokenizer), len(raw))
+        self.assertIs(tokenizer("word"), raw.return_value)
+
+        other = MagicMock()
+        other.get_vocab.return_value = {"word": 42}
+        self.assertEqual(qwen_server.PiTokenizer(other).get_vocab()["word"], 42)
+        self.assertEqual(vocab["word"], 3)
+
     async def test_single_token_is_sent_without_waiting_for_another(self):
         job = SimpleNamespace(id="pi", events=asyncio.Queue(), cached_tokens=0)
         request = SimpleNamespace(model="qwen35", tools=[], return_token_ids=True)

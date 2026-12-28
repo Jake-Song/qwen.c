@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import time
+from types import MappingProxyType
 
 import uvicorn
 from fastapi.responses import StreamingResponse
@@ -15,6 +16,33 @@ from vllm.tool_parsers.qwen3_engine_tool_parser import Qwen3EngineToolParser
 
 from serving.app import Completion, create_app, error_response, sse
 from serving.worker import ServiceError
+
+
+class PiTokenizer:
+    """Share read-only metadata across per-request parsers for one fixed model."""
+
+    def __init__(self, tokenizer):
+        self._tokenizer = tokenizer
+        # The backend materializes a new Python dictionary on every get_vocab().
+        self._vocab = MappingProxyType(tokenizer.get_vocab())
+        self.all_special_tokens = tuple(tokenizer.all_special_tokens)
+        self.all_special_ids = tuple(tokenizer.all_special_ids)
+
+    def get_vocab(self):
+        return self._vocab
+
+    def __getattr__(self, name):
+        return getattr(self._tokenizer, name)
+
+    def __len__(self):
+        return len(self._tokenizer)
+
+    def __call__(self, *args, **kwargs):
+        return self._tokenizer(*args, **kwargs)
+
+
+def load_tokenizer(model):
+    return PiTokenizer(AutoTokenizer.from_pretrained(model, local_files_only=True))
 
 
 def prompt_ids(tokenizer, body):
@@ -160,7 +188,7 @@ def main():
     app = create_app(
         "qwen35",
         [args.binary, "--serve", "--model", args.model, *worker_args],
-        lambda: AutoTokenizer.from_pretrained(args.model, local_files_only=True),
+        lambda: load_tokenizer(args.model),
         max_pending=args.max_pending,
         stream_buffer=256,
         dispatch_batch=args.dispatch_batch,
