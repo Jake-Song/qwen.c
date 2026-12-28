@@ -152,6 +152,8 @@ print(data["choices"][0]["message"]["content"])
 
 ### Pi 코딩 벤치마크
 
+[RunPod A100에서 배치 사전 구성과 GPU 토큰 전달을 적용하기 전후로 Pi 79턴을 비교했습니다](benchmarks/runpod-a100-pi-coding-pipeline.md). 동시 4세션, MTP K=3에서 출력 처리량은 433.04 → 444.50 tok/s로 2.65% 늘었고 첫 토큰 지연 p99는 1,244 → 1,623 ms로 30.44% 늘었습니다. K=0에서 처리량 변화는 +0.32%였습니다. [고정 길이 합성 입력 측정](benchmarks/runpod-a100-pipeline.md)은 같은 실행 파일에서 `--sync-steps` 유무를 비교합니다.
+
 `bash tools/pi_coding/serve.sh qwen 3 "$MODEL" --optimized`는 Pi 전용 경로 `/pi/v1/chat/completions`에서 prefix 캐시와 `--dispatch-batch 16 --sse-coalesce`를 함께 사용합니다. 도구 파서는 토큰을 하나씩 처리합니다. 이미 도착한 일반 텍스트와 토큰 ID만 묶고 도구 호출은 따로 보냅니다. 같은 GPU에서 서버를 교체해 `bash tools/pi_coding/serve.sh vllm 3 "$MODEL"`과 비교합니다. vLLM은 기존 설정에서 prefix 캐시를 사용합니다. 두 명령에서 `3`을 `0`으로 바꾸면 MTP가 꺼집니다. 캐시가 다음 측정에 영향을 주지 않도록 부하와 회차마다 서버를 새로 시작합니다.
 
 [GDN 상태를 선택적으로 저장하는 버전의 A100 측정](benchmarks/vast-a100-pi-coding-sparse.md)에서 동시 4세션의 출력 처리량은 MTP K=0일 때 qwen.c 262.80, vLLM 234.07 tok/s였고, K=3일 때 각각 368.95, 317.31 tok/s였습니다. 두 엔진 모두 각 설정에서 158건을 전부 완료했습니다.
