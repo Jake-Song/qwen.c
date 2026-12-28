@@ -3,6 +3,7 @@
     "before": "9e8e9536a58c2e3ebb63fa213a2278e0784e99e6",
     "after": "1d1ea18a86ad851a640fbc0a7e7aac5d1a0613a7"
   },
+  "trace": "09967d9506a0f8c86cac31d2fd11c5a05f6152759ae3dda4e82f2c7c7e4e83db",
   "results": [
     {
       "profile": "sessions4",
@@ -171,6 +172,66 @@
         "plans": [
           0,
           0
+        ],
+        "ttft_slowest": [
+          {
+            "turn": "flashtext-1/3",
+            "rep": 2,
+            "uncached": 6959,
+            "output_tokens": 768,
+            "ms": 1576.8872
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 1,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 1250.7036
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 2,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 1239.7982
+          },
+          {
+            "turn": "flashtext-1/3",
+            "rep": 1,
+            "uncached": 6959,
+            "output_tokens": 248,
+            "ms": 1137.9391
+          }
+        ],
+        "e2e_slowest": [
+          {
+            "turn": "flashtext-1/3",
+            "rep": 2,
+            "uncached": 6959,
+            "output_tokens": 768,
+            "ms": 6405.102
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 1,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 6271.968
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 2,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 6219.885
+          },
+          {
+            "turn": "flashtext-2/6",
+            "rep": 2,
+            "uncached": 800,
+            "output_tokens": 768,
+            "ms": 5941.852
+          }
         ]
       },
       "after": {
@@ -340,6 +401,66 @@
         "plans": [
           3970.0,
           4256.0
+        ],
+        "ttft_slowest": [
+          {
+            "turn": "markdownify-2/3",
+            "rep": 2,
+            "uncached": 5608,
+            "output_tokens": 338,
+            "ms": 1844.5354
+          },
+          {
+            "turn": "flashtext-1/3",
+            "rep": 2,
+            "uncached": 6959,
+            "output_tokens": 248,
+            "ms": 1632.063
+          },
+          {
+            "turn": "markdownify-2/3",
+            "rep": 1,
+            "uncached": 5608,
+            "output_tokens": 460,
+            "ms": 1616.6553
+          },
+          {
+            "turn": "flashtext-1/3",
+            "rep": 1,
+            "uncached": 6959,
+            "output_tokens": 745,
+            "ms": 1369.4015
+          }
+        ],
+        "e2e_slowest": [
+          {
+            "turn": "flashtext-2/3",
+            "rep": 2,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 6539.763
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 1,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 6150.375
+          },
+          {
+            "turn": "flashtext-1/3",
+            "rep": 1,
+            "uncached": 6959,
+            "output_tokens": 745,
+            "ms": 6144.997
+          },
+          {
+            "turn": "flashtext-2/6",
+            "rep": 2,
+            "uncached": 800,
+            "output_tokens": 768,
+            "ms": 5908.662
+          }
         ]
       },
       "change_pct": {
@@ -554,6 +675,66 @@
         "plans": [
           0,
           0
+        ],
+        "ttft_slowest": [
+          {
+            "turn": "flashtext-2/3",
+            "rep": 1,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 1857.0822
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 2,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 1754.6669
+          },
+          {
+            "turn": "markdownify-2/3",
+            "rep": 1,
+            "uncached": 5608,
+            "output_tokens": 299,
+            "ms": 1566.62
+          },
+          {
+            "turn": "markdownify-1/3",
+            "rep": 2,
+            "uncached": 5461,
+            "output_tokens": 67,
+            "ms": 1463.2115
+          }
+        ],
+        "e2e_slowest": [
+          {
+            "turn": "flashtext-2/3",
+            "rep": 1,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 10317.449
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 2,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 10208.542
+          },
+          {
+            "turn": "flashtext-2/6",
+            "rep": 1,
+            "uncached": 800,
+            "output_tokens": 768,
+            "ms": 10107.489
+          },
+          {
+            "turn": "flashtext-2/6",
+            "rep": 2,
+            "uncached": 800,
+            "output_tokens": 768,
+            "ms": 9849.865
+          }
         ]
       },
       "after": {
@@ -715,6 +896,66 @@
         "plans": [
           16299.0,
           16570.0
+        ],
+        "ttft_slowest": [
+          {
+            "turn": "flashtext-2/3",
+            "rep": 1,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 1737.4083
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 2,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 1470.6484
+          },
+          {
+            "turn": "markdownify-2/3",
+            "rep": 1,
+            "uncached": 5608,
+            "output_tokens": 338,
+            "ms": 1445.5547
+          },
+          {
+            "turn": "markdownify-2/3",
+            "rep": 2,
+            "uncached": 5608,
+            "output_tokens": 299,
+            "ms": 1179.6162
+          }
+        ],
+        "e2e_slowest": [
+          {
+            "turn": "flashtext-2/3",
+            "rep": 1,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 10199.174
+          },
+          {
+            "turn": "flashtext-1/3",
+            "rep": 1,
+            "uncached": 6959,
+            "output_tokens": 762,
+            "ms": 9986.247
+          },
+          {
+            "turn": "flashtext-2/3",
+            "rep": 2,
+            "uncached": 6871,
+            "output_tokens": 768,
+            "ms": 9904.636
+          },
+          {
+            "turn": "flashtext-2/6",
+            "rep": 2,
+            "uncached": 800,
+            "output_tokens": 768,
+            "ms": 9863.725
+          }
         ]
       },
       "change_pct": {

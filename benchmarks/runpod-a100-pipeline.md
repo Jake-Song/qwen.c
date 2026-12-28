@@ -73,4 +73,19 @@ K=3 기본 경로의 토큰 간격 p95는 24.37ms이고 p99는 117.15ms다. 각 
 - 네이티브 JSONL 워커의 입출력을 기준으로 첫 토큰과 완료 시각을 묶음 전송 시작부터 잰다. HTTP, 토크나이저, 실제 Pi 에이전트의 도구 실행 시간은 포함하지 않는다. 토큰 간격은 같은 요청의 연속 출력 수신 시각 차이다. MTP가 한 번에 전달한 토큰 사이의 간격은 0에 가까울 수 있다.
 - 처리량은 워밍업 이후 프리필과 생성을 포함한 묶음 경과 시간 합으로 출력 토큰 수를 나눴다. 백분위수는 표본을 정렬한 뒤 올림 순위로 구했다. 변화율은 (파이프라인 / 동기 − 1) × 100이다.
 
-[동시성별 집계와 서버 통계 JSON](runpod-a100-pipeline.json)
+## 결과 파일과 재현
+
+[집계 JSON](runpod-a100-pipeline.json) · [원자료 및 재현 코드](runpod-a100-pipeline-raw.tar.gz)
+
+압축 파일을 풀고 같은 디렉터리에서 아래 명령으로 수집된 원본을 다시 집계할 수 있다. Python 표준 라이브러리만 필요하다.
+
+```sh
+python3 summarize.py results
+python3 analyze.py final
+python3 tail99.py
+python3 report.py
+```
+
+`results/analysis.json`에는 회차별 처리량, 지연 백분위수, 승인 통계, 배치 계획 수가 있다. `results/k*.json.gz`에는 워커 설정, 전후 통계, 요청별 토큰과 수신 시각이 들어 있다. `results/synthetic-inputs.json`은 입력 토큰 ID다.
+
+새로 측정하려면 별도 빈 디렉터리에서 위 커밋을 `engine/`으로 체크아웃하고 CUTLASS 서브모듈을 준비한다. `make -C engine -j8 ARCH=80 qwen35`로 빌드하고 `ln -s engine/qwen35 qwen35`로 연결한다. 위 리비전의 모델 및 토크나이저를 `model/`에 준비하고 `tokenizers==0.22.2`를 설치한 후 `python3 measure.py`를 실행한다. 스크립트는 이미 완료된 원본 파일을 건너뛰므로 기존 결과 디렉터리와 분리한다.
