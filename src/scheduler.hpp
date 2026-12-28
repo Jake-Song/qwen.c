@@ -18,6 +18,7 @@ struct Options {
     double fraction = .94;
     float temperature = 0;
     uint64_t seed = 0;
+    bool sync_steps = false;
     bool serve = false, longest_output_first = false, prefix_cache = false;
     // Save GDN states at every prompt boundary, not only where a later request can resume.
     bool all_boundaries = false;
@@ -55,6 +56,7 @@ struct Sequence {
     int index = 0, slot = -1, position = 0;
     std::vector<int> blocks, generated;
     double last = 0;
+    bool device_anchor = false;
     std::vector<int> drafts;
     int accepted_journal = -1, accepted_drafts = 0;
     int replay_until = 0;
@@ -80,6 +82,7 @@ struct MtpStepTiming {
 };
 struct ScheduledBatch {
     Batch batch;
+    std::vector<uint8_t> matches;
     std::vector<SequenceIterator> sampled, owners;
     // Prompt chunks and the positions they started from, whose full blocks become cacheable.
     std::vector<std::pair<SequenceIterator, int>> prefills;
@@ -128,7 +131,10 @@ class Scheduler {
     void free_slot(Sequence&);
     void resume_waiting();
     void preempt_youngest();
-    ScheduledBatch build_batch();
+    bool pipeline;
+    std::optional<ScheduledBatch> plan;
+    ScheduledBatch build_batch(bool preview = false);
+    bool commit_plan();
     bool keeps_state(const Sequence&, int boundary) const;
     int next_checkpoint(const Sequence&) const;
     void save_prefix(Sequence&, int boundary, int lookahead, bool states);
@@ -144,7 +150,7 @@ public:
     long long verification_rounds = 0;
     long long preemptions = 0, recomputed_tokens = 0;
     Scheduler(Engine&, int max_rows, int mtp_depth, int prefill_batch_min,
-              bool all_boundaries = false);
+              bool all_boundaries = false, bool pipeline = false);
     void finish_step(ScheduledBatch&, std::vector<int>& tokens, std::vector<float>* logits,
                      const Config&, bool ignore_eos, MtpStepTiming* timing = nullptr);
     json prefix_stats() const;
@@ -157,6 +163,8 @@ public:
     bool contains(const json& id) const;
     bool cancel(const json& id);
     ScheduledBatch next_batch();
+    void plan_next(const ScheduledBatch& current);
+    long long plans_built = 0, plans_used = 0;
     int free_slots() const { return slots.size(); }
     int free_pages() const { return free_unhashed * engine.pages_per_block(); }
     int running() const { return active.size(); }

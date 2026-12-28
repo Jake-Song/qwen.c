@@ -62,9 +62,9 @@ HTTP 프런트엔드       ──▶   Layer 1. HTTP / ASGI / SSE 스트리밍
 ### Layer 4. 엔진 오케스트레이션 · CPU-GPU 파이프라이닝
 - **관련 코드**: [`src/serving.cpp`](../src/serving.cpp), [`src/engine.cu`](../src/engine.cu)
 - **비교 포인트**:
-  - **동기 스텝 루프 vs 비동기 스케줄링(Async Scheduling / Next-step Overlap)**:
-    - GPU가 스텝 $N$을 수행하는 동안 CPU가 스텝 $N+1$ 배치를 구성하고 스텝 $N-1$ 출력 이벤트를 전송할 수 있는지 여부
-  - 스텝 완료 후 D2H 토큰 복사 → 스케줄러 상태 갱신 → JSON stdout 출력 → 다음 스텝 발행까지 발생하는 **GPU 유휴 버블(inter-step gap)**
+  - `--serve`는 본 모델 실행 중 다음 배치를 준비하고 결과를 받은 뒤 위치와 GDN 저널을 확정합니다. [토큰 전달 커널](../src/token_pipeline.cuh)이 슬롯별로 디코드 입력과 MTP 초안 ID를 유지합니다.
+  - 동일한 요청을 `--sync-steps` 유무에 따라 비교합니다. `stats.pipeline.plans_used / stats.pipeline.plans_built`는 준비한 배치의 재사용률입니다. 준비한 배치가 없으면 비율을 계산하지 않습니다. 실제 GPU 유휴 시간은 CUDA 타임라인에서 확인합니다.
+  - 스텝 완료 후 검증 결과 D2H 복사 → 스케줄러 상태 갱신 → 출력 큐 전달 → 다음 스텝 발행까지 발생하는 **GPU 유휴 버블(inter-step gap)**
 - **주요 영향 지표**: 소배치 **TPOT/ITL** (스텝 자체가 짧은 구간에서 호스트 버블 비중이 치명적), GPU utilization
 
 ### Layer 5. 스케줄링 · 배칭 · 선점 정책

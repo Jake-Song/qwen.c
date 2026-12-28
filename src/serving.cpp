@@ -19,8 +19,8 @@ double seconds(Clock::time_point start, Clock::time_point end) {
     return std::chrono::duration<double>(end - start).count();
 }
 
-// Cumulative counters for the stats reply. Engine time covers the forward step and MTP drafts.
-// Host time is the rest of a busy serving loop, while the GPU waits for the next step.
+// Wall time from target launch through draft submission includes overlapping
+// host planning. A device-resident draft may finish during the next interval.
 struct Counters {
     static constexpr std::array<const char*, 3> kinds = {"decode", "mixed", "prefill"};
     std::array<long long, kinds.size()> steps{};
@@ -108,6 +108,9 @@ class Worker {
                   {"draft", counters.draft_rows},
                   {"prefill", counters.prefill_rows}}},
                 {"output_tokens", counters.output_tokens},
+                {"pipeline", {{"enabled", !options.sync_steps},
+                              {"plans_built", scheduler.plans_built},
+                              {"plans_used", scheduler.plans_used}}},
                 {"prefix_cache", scheduler.prefix_stats()},
                 {"host_seconds",
                  {{"schedule", counters.schedule_seconds},
@@ -144,7 +147,7 @@ public:
     Worker(Engine& engine, const Config& config, const Options& options, serving::Output& output)
         : output(output), engine(engine), config(config), options(options),
           scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min,
-                    options.all_boundaries) {}
+                    options.all_boundaries, !options.sync_steps) {}
     bool idle() const { return !scheduler.has_work(); }
     void add_input_time(double seconds) { counters.input_seconds += seconds; }
 
@@ -202,7 +205,14 @@ public:
         auto engine_start = Clock::now();
         counters.schedule_seconds += seconds(start, engine_start);
 
-        auto tokens = engine.step(b, nullptr);
+        std::vector<int> tokens;
+        if (options.sync_steps) {
+            tokens = engine.step(b, nullptr);
+        } else {
+            engine.launch(b);
+            scheduler.plan_next(step);
+            tokens = engine.collect(step.matches);
+        }
         scheduler.finish_step(step, tokens, nullptr, config, options.ignore_eos);
         auto output_start = Clock::now();
         counters.engine_seconds[kind] += seconds(engine_start, output_start);

@@ -58,6 +58,9 @@ struct Sample {
     float temperature;
     uint64_t seed;
 };
+struct VerifiedToken {
+    int token, matched;
+};
 struct Batch {
     std::vector<Row> rows;
     std::vector<Segment> segments;
@@ -141,8 +144,13 @@ public:
     std::vector<int> step(const Batch&, std::vector<float>* logits,
                           std::vector<MoeLayerProfile>* profile = nullptr,
                           StepPhases* phases = nullptr);
+    // One target in flight. Host-only scheduling may run between these calls.
+    void launch(const Batch&);
+    std::vector<int> collect(std::vector<uint8_t>& matches);
+    // A nonnegative depth keeps draft IDs on the device and returns no host IDs.
     std::vector<int> draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
-                           const std::vector<Sample>& samples, bool target_hidden);
+                           const std::vector<Sample>& samples, bool target_hidden,
+                           int device_depth = -1);
     size_t used_memory() const;
     GraphStats graph_stats() const;
     GraphStats mixed_graph_stats() const;

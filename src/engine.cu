@@ -3,6 +3,7 @@
 #include "delta_chunk.cuh"
 #include "moe_gemm.cuh"
 #include "mtp.cuh"
+#include "token_pipeline.cuh"
 #include "startup_profile.hpp"
 #include <cublas_v2.h>
 #ifdef QWEN_NVTX
@@ -61,6 +62,46 @@ struct Device {
         if (n)
             CUDA(cudaMemcpy(p, host, n * sizeof(T), cudaMemcpyHostToDevice));
     }
+};
+
+// Host metadata cannot be reused while an asynchronous upload is pending.
+// Each draft depth has its own staging area, reusable after the next target event.
+template <class T>
+struct Pinned {
+    T* p = nullptr;
+    size_t capacity = 0;
+    Pinned() = default;
+    Pinned(const Pinned&) = delete;
+    Pinned& operator=(const Pinned&) = delete;
+    ~Pinned() {
+        if (p)
+            cudaFreeHost(p);
+    }
+    void reserve(size_t n) {
+        if (n <= capacity)
+            return;
+        if (p)
+            CUDA(cudaFreeHost(p));
+        p = nullptr;
+        capacity = 0;
+        CUDA(cudaMallocHost(&p, n * sizeof(T)));
+        capacity = n;
+    }
+    void upload(Device<T>& dst, const std::vector<T>& src, cudaStream_t stream) {
+        if (src.empty())
+            return;
+        reserve(src.size());
+        size_t bytes = src.size() * sizeof(T);
+        std::memcpy(p, src.data(), bytes);
+        CUDA(cudaMemcpyAsync(dst.p, p, bytes, cudaMemcpyHostToDevice, stream));
+    }
+};
+
+struct Upload {
+    Pinned<Row> rows;
+    Pinned<Sample> samples;
+    Pinned<int> source, flash;
+    Pinned<QueryTile> tiles;
 };
 
 // cuBLAS on the engine's stream with a workspace of its own, so that captured graphs never
@@ -385,6 +426,17 @@ struct Engine::Impl {
     Device<B> mtp_fc, mtp_input, mtp_hidden, target_hidden;
     Device<float> mtp_enorm, mtp_hnorm, mtp_norm;
     Device<int> mtp_source;
+    Device<int> token_cache;
+    Device<VerifiedToken> verified;
+    Pinned<VerifiedToken> host_results;
+    Pinned<Segment> host_segments;
+    Pinned<ConvolutionTile> host_conv;
+    Pinned<delta_chunk::Run> host_runs;
+    Pinned<int> host_starts;
+    Pinned<Segment> host_recurrent;
+    std::unique_ptr<Upload[]> uploads;
+    SyncEvent target_done;
+    int in_flight = -1;
     Device<Row> rows;
     Device<Segment> segments;
     std::vector<ConvolutionTile> conv_tiles;
@@ -655,6 +707,10 @@ struct Engine::Impl {
         }
 
         sampled.allocate(max_outputs);
+        token_cache.allocate(size_t(max_seqs) * (1 + draft_depth));
+        verified.allocate(max_outputs);
+        host_results.reserve(max_outputs);
+        uploads = std::make_unique<Upload[]>(1 + draft_depth);
         page_table.allocate(size_t(max_seqs) * page_stride);
         const int full = std::count(c.full.begin(), c.full.end(), true);
         const int linear = int(layers.size()) - full, kv_layers = full + (mtp_depth > 0);
@@ -727,7 +783,7 @@ struct Engine::Impl {
                   << (flash && graph_limit ? ", CUDA graphs" : "") << "\n";
     }
 
-    void plan_convolution(const Batch& b) {
+    void plan_convolution(const Batch& b, bool async) {
         constexpr int width = ConvolutionTile::width;
         conv_tiles.clear();
         if (!conv_tile_device.p || b.rows.size() - b.decode_rows <= width ||
@@ -742,7 +798,10 @@ struct Engine::Impl {
             for (int offset = 0; offset < s.length; offset += tile_width)
                 conv_tiles.push_back({i, offset, std::min(tile_width, s.length - offset)});
         }
-        conv_tile_device.upload(conv_tiles.data(), conv_tiles.size());
+        if (async)
+            host_conv.upload(conv_tile_device, conv_tiles, stream);
+        else
+            conv_tile_device.upload(conv_tiles.data(), conv_tiles.size());
     }
 
     template <bool verify = false>
@@ -837,7 +896,7 @@ struct Engine::Impl {
     // Group the rows into query tiles, single rows first and each kind longest first, then split
     // key stages only when (tile, KV head) pairs alone cannot fill the GPU. Each split then covers
     // about total / target stages, and the longest tile decides the split count.
-    void plan_attention(const std::vector<Row>& batch) {
+    void plan_attention(const std::vector<Row>& batch, Upload* stage = nullptr) {
         long long stages = 0;
         int longest = 0;
         query_tiles.clear();
@@ -863,7 +922,10 @@ struct Engine::Impl {
                   [&](QueryTile a, QueryTile b) { return key(a) > key(b); });
         single_tiles = int(std::count_if(query_tiles.begin(), query_tiles.end(),
                                          [](QueryTile t) { return t.count == 1; }));
-        attention_tiles.upload(query_tiles.data(), query_tiles.size());
+        if (stage)
+            stage->tiles.upload(attention_tiles, query_tiles, stream);
+        else
+            attention_tiles.upload(query_tiles.data(), query_tiles.size());
         const size_t pairs = query_tiles.size() * size_t(c.kv_heads);
         attention_splits = 1;
         attention_span = longest;
@@ -890,7 +952,7 @@ struct Engine::Impl {
     // key blocks per split, ceil(blocks / splits). Calls state the fewest keys that give the same
     // blocks per split (or the context limit without splits) so that the launch parameters, and
     // the CUDA graphs keyed on them, change with the split layout rather than with every token.
-    void plan_flash(const std::vector<Row>& batch) {
+    void plan_flash(const std::vector<Row>& batch, Upload* stage = nullptr) {
         const int n = int(batch.size()), tokens = page_group * page_size;
         const int width = page_stride / page_group, capacity = page_stride * page_size;
         const int group = c.heads / c.kv_heads;
@@ -992,7 +1054,10 @@ struct Engine::Impl {
             }
         }
 
-        flash_index.upload(flash_host.data(), flash_host.size());
+        if (stage)
+            stage->flash.upload(flash_index, flash_host, stream);
+        else
+            flash_index.upload(flash_host.data(), flash_host.size());
 
         for (int k = 0; k < 3; ++k) {
             FlashCall& call = *calls[k];
@@ -1225,7 +1290,8 @@ struct Engine::Impl {
         for (size_t i = 0; i < result.stage_ms.size(); ++i)
             result.stage_ms[i] = expert_events[i].until(expert_events[i + 1]);
     }
-    void prepare_batch(const Batch&, bool has_attention);
+    void prepare_batch(const Batch&, bool has_attention, Upload* stage = nullptr);
+    void enqueue(const Batch&, std::vector<MoeLayerProfile>* profile);
     size_t profile_forward(const Batch&, bool has_attention);
     void forward(int n, int ns, int outputs, bool verify, Event* marks,
                  std::vector<MoeLayerProfile>* profile, LayerCache* scratch = nullptr);
@@ -1249,7 +1315,10 @@ Engine::Engine(const Checkpoint& model, int seqs, int max_rows, int limit, doubl
       prefix_cache(impl->prefix_cache),
       has_attention(mtp_depth || std::count(model.c.full.begin(), model.c.full.end(), true)),
       gdn_groups(impl->gdn_groups) {}
-Engine::~Engine() = default;
+Engine::~Engine() {
+    // A final draft or an interrupted target may still reference pinned storage.
+    cudaStreamSynchronize(impl->stream);
+}
 size_t Engine::used_memory() const {
     size_t free, total;
     CUDA(cudaMemGetInfo(&free, &total));
@@ -1448,22 +1517,34 @@ std::vector<long long> Engine::Impl::graph_key(std::initializer_list<long long> 
     return key;
 }
 
-void Engine::Impl::prepare_batch(const Batch& b, bool has_attention) {
-    rows.upload(b.rows.data(), b.rows.size());
-    segments.upload(b.segments.data(), b.segments.size());
-    samples.upload(b.samples.data(), b.samples.size());
-    plan_convolution(b);
+void Engine::Impl::prepare_batch(const Batch& b, bool has_attention, Upload* stage) {
+    if (stage) {
+        stage->rows.upload(rows, b.rows, stream);
+        host_segments.upload(segments, b.segments, stream);
+        stage->samples.upload(samples, b.samples, stream);
+    } else {
+        rows.upload(b.rows.data(), b.rows.size());
+        segments.upload(b.segments.data(), b.segments.size());
+        samples.upload(b.samples.data(), b.samples.size());
+    }
+    plan_convolution(b, stage != nullptr);
     if (delta_capacity) {
         delta_plan.build(b, delta_capacity);
-        delta_runs.upload(delta_plan.runs.data(), delta_plan.runs.size());
-        delta_starts.upload(delta_plan.starts.data(), delta_plan.starts.size());
-        delta_recurrent.upload(delta_plan.recurrent.data(), delta_plan.recurrent.size());
+        if (stage) {
+            host_runs.upload(delta_runs, delta_plan.runs, stream);
+            host_starts.upload(delta_starts, delta_plan.starts, stream);
+            host_recurrent.upload(delta_recurrent, delta_plan.recurrent, stream);
+        } else {
+            delta_runs.upload(delta_plan.runs.data(), delta_plan.runs.size());
+            delta_starts.upload(delta_plan.starts.data(), delta_plan.starts.size());
+            delta_recurrent.upload(delta_plan.recurrent.data(), delta_plan.recurrent.size());
+        }
     }
     if (has_attention) {
         if (flash)
-            plan_flash(b.rows);
+            plan_flash(b.rows, stage);
         else
-            plan_attention(b.rows);
+            plan_attention(b.rows, stage);
     }
 }
 
@@ -1520,6 +1601,56 @@ size_t Engine::Impl::profile_forward(const Batch& batch, bool has_attention) {
     return transient;
 }
 
+void Engine::Impl::enqueue(const Batch& b, std::vector<MoeLayerProfile>* profile) {
+    const int n = b.rows.size(), ns = b.segments.size(), outputs = b.samples.size();
+    const bool verify = b.draft_rows > 0 || b.replay_drafts;
+    if (!profile && mixed_rows.enabled() && b.decode_rows > 0 && b.decode_rows < n) {
+        forward_mixed(n, ns, outputs, verify);
+    } else if (profile || b.decode_rows != n || !delta_plan.runs.empty()) {
+        forward(n, ns, outputs, verify, nullptr, profile);
+    } else {
+        graphs.run(stream, graph_key({0, n, ns, outputs, verify}),
+                   [&] { forward(n, ns, outputs, verify, nullptr, nullptr); });
+    }
+}
+
+void Engine::launch(const Batch& b) {
+    auto& e = *impl;
+    if (e.in_flight >= 0)
+        throw std::logic_error("target already in flight");
+    e.prepare_batch(b, has_attention, &e.uploads[0]);
+    const int stride = e.draft_depth + 1;
+    if (b.decode_rows)
+        token_pipeline::gather<<<ceildiv(b.decode_rows, 128), 128, 0, e.stream>>>(
+            e.rows.p, b.decode_rows, e.token_cache.p, stride, nullptr);
+    e.enqueue(b, nullptr);
+    const int n = b.samples.size();
+    if (n) {
+        token_pipeline::publish<<<ceildiv(n, 128), 128, 0, e.stream>>>(
+            n, e.rows.p, e.samples.p, e.sampled.p, e.token_cache.p, stride, e.verified.p);
+        CUDA(cudaMemcpyAsync(e.host_results.p, e.verified.p, n * sizeof(VerifiedToken),
+                             cudaMemcpyDeviceToHost, e.stream));
+    }
+    CUDA(cudaGetLastError());
+    e.target_done.record(e.stream);
+    e.in_flight = n;
+}
+
+std::vector<int> Engine::collect(std::vector<uint8_t>& matches) {
+    auto& e = *impl;
+    if (e.in_flight < 0)
+        throw std::logic_error("no target in flight");
+    std::vector<int> tokens(e.in_flight);
+    matches.resize(tokens.size());
+    CUDA(cudaEventSynchronize(e.target_done.handle));
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        tokens[i] = e.host_results.p[i].token;
+        matches[i] = e.host_results.p[i].matched;
+    }
+    e.in_flight = -1;
+    return tokens;
+}
+
 std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
                               std::vector<MoeLayerProfile>* profile, StepPhases* phases) {
 #ifdef QWEN_NVTX
@@ -1566,14 +1697,8 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
         phases->head_ms = marks[1 + 2 * layer_count].until(marks[2 + 2 * layer_count]);
         phases->enqueue_ms =
             std::chrono::duration<float, std::milli>(issue_end - issue_start).count();
-    } else if (!profile && e.mixed_rows.enabled() && b.decode_rows > 0 && b.decode_rows < n) {
-        e.forward_mixed(n, ns, outputs, verify);
-    } else if (profile || b.decode_rows != n || !e.delta_plan.runs.empty()) {
-        // Prompt rows make nearly every step's shape new; they run directly.
-        e.forward(n, ns, outputs, verify, nullptr, profile);
     } else {
-        e.graphs.run(e.stream, e.graph_key({0, n, ns, outputs, verify}),
-                     [&] { e.forward(n, ns, outputs, verify, nullptr, nullptr); });
+        e.enqueue(b, profile);
     }
 
     std::vector<int> result(outputs);
@@ -1599,7 +1724,8 @@ std::vector<int> Engine::step(const Batch& b, std::vector<float>* dump,
 }
 
 std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>& hidden_rows,
-                               const std::vector<Sample>& selections, bool from_target) {
+                               const std::vector<Sample>& selections, bool from_target,
+                               int device_depth) {
 #ifdef QWEN_NVTX
     struct NvtxScope {
         explicit NvtxScope(const char* name) { nvtxRangePushA(name); }
@@ -1610,13 +1736,25 @@ std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<i
     int n = rows.size(), count = selections.size();
     if (!n)
         return {};
-    e.rows.upload(rows.data(), n);
-    e.mtp_source.upload(hidden_rows.data(), n);
-    e.samples.upload(selections.data(), count);
+    Upload* stage = nullptr;
+    if (device_depth >= 0) {
+        if (device_depth >= e.draft_depth || from_target != (device_depth == 0))
+            throw std::logic_error("invalid device draft depth");
+        stage = &e.uploads[device_depth + 1];
+        stage->rows.upload(e.rows, rows, e.stream);
+        stage->source.upload(e.mtp_source, hidden_rows, e.stream);
+        stage->samples.upload(e.samples, selections, e.stream);
+        token_pipeline::gather<<<ceildiv(n, 128), 128, 0, e.stream>>>(
+            e.rows.p, n, e.token_cache.p, e.draft_depth + 1, from_target ? e.sampled.p : nullptr);
+    } else {
+        e.rows.upload(rows.data(), n);
+        e.mtp_source.upload(hidden_rows.data(), n);
+        e.samples.upload(selections.data(), count);
+    }
     if (e.flash)
-        e.plan_flash(rows);
+        e.plan_flash(rows, stage);
     else
-        e.plan_attention(rows);
+        e.plan_attention(rows, stage);
 
     // Only single-row drafts repeat their shapes; the first draft of a round carries every
     // accepted row and prompt chunk.
@@ -1625,6 +1763,15 @@ std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<i
     else
         e.graphs.run(e.stream, e.graph_key({1, n, count, from_target}),
                      [&] { e.forward_draft(n, count, from_target, e.mtp_layer.cache.kv.p); });
+
+    if (stage) {
+        if (count)
+            token_pipeline::scatter<<<ceildiv(count, 128), 128, 0, e.stream>>>(
+                count, e.rows.p, e.samples.p, e.sampled.p, e.token_cache.p,
+                e.draft_depth + 1, device_depth);
+        CUDA(cudaGetLastError());
+        return {};
+    }
 
     std::vector<int> ids(count);
     if (count)

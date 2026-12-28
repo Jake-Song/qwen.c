@@ -108,12 +108,13 @@ const char* Sequence::finish_reason(const Config& c, bool ignore_eos) const {
 }
 
 Scheduler::Scheduler(Engine& engine, int max_rows, int mtp_depth, int prefill_batch_min,
-                     bool all_boundaries)
+                     bool all_boundaries, bool pipeline)
     : engine(engine), max_rows(max_rows), mtp_depth(mtp_depth),
       prefill_batch_min(prefill_batch_min), all_boundaries(all_boundaries), slots(engine.slots),
       groups(1 + engine.gdn_groups),
       pool_size(engine.block_count()), pool(pool_size + 1),
-      proposed(std::max(3, mtp_depth)), accepted(proposed.size()), eligible(proposed.size()),
+      pipeline(pipeline), proposed(std::max(3, mtp_depth)), accepted(proposed.size()),
+      eligible(proposed.size()),
       draft_seconds(proposed.size()), draft_calls(proposed.size()),
       draft_rows_total(proposed.size()), draft_direct(proposed.size()),
       draft_captures(proposed.size()), draft_replays(proposed.size()) {
@@ -272,6 +273,7 @@ int Scheduler::start_slot(Sequence& s) {
 }
 
 int Scheduler::admit(Request r, int index) {
+    plan.reset();
     auto& s = active.emplace_back();
     s.request = std::move(r);
     s.index = index;
@@ -317,6 +319,7 @@ void Scheduler::free_slot(Sequence& s) {
 }
 
 void Scheduler::release(SequenceIterator it) {
+    plan.reset();
     free_slot(*it);
     active.erase(it);
 }
@@ -324,6 +327,7 @@ void Scheduler::release(SequenceIterator it) {
 void Scheduler::preempt_youngest() {
     auto it = std::prev(active.end());
     free_slot(*it);
+    it->device_anchor = false;
     it->replay_until = std::max(it->replay_until, it->position);
     it->position = 0;
     it->accepted_journal = -1;
@@ -509,7 +513,85 @@ bool Scheduler::defer_prefill(int decode_rows) {
     return false;
 }
 
+// The current step already advanced positions by its prefill length or one
+// anchor. Build the next layout assuming one emitted token per sampled slot.
+// Never reserve pages, advance positions or change deferral state in preview.
+void Scheduler::plan_next(const ScheduledBatch& current) {
+    plan.reset();
+    if (!pipeline || !suspended.empty() || current.batch.segments.size() != active.size())
+        return;
+    for (const auto& s : active) {
+        if (s.replay_until > s.position || (prefill_batch_min && s.position < s.prefill_end()) ||
+            (s.position >= s.prefill_end() && int(s.generated.size()) + 1 >= s.request.limit))
+            return;
+    }
+    plan = build_batch(true);
+    ++plans_built;
+}
+
+// Admissions, cancellation and EOS discard the plan via admit/release. Validate
+// every segment before mutating the pool. Clipping or pressure uses the normal
+// scheduler, including its preemption policy.
+bool Scheduler::commit_plan() {
+    auto& b = plan->batch;
+    int available = free_count;
+    for (size_t i = 0; i < b.segments.size(); ++i) {
+        const auto& seg = b.segments[i];
+        const auto& s = *plan->owners[i];
+        if (seg.first < b.decode_rows) {
+            const int actual = std::min({1 + int(s.drafts.size()), max_rows - seg.first,
+                                         s.request.limit - int(s.generated.size())});
+            if (!s.device_anchor || actual != seg.length)
+                return false;
+        }
+        if (engine.has_attention) {
+            int needed = engine.blocks_for_tokens(s.position + seg.length);
+            available -= std::max(0, needed - int(s.blocks.size()));
+            if (available < 0)
+                return false;
+        }
+    }
+    b.replay_drafts = false;
+    for (size_t i = 0; i < b.segments.size(); ++i) {
+        auto& seg = b.segments[i];
+        auto& s = *plan->owners[i];
+        map_rows(s, s.position, seg.length);
+        if (seg.first >= b.decode_rows) {
+            s.position += seg.length;
+            continue;
+        }
+        // A rejection changes the accepted prefix, absolute positions, RNG
+        // indices and which of the two GDN journal ranges may be overwritten.
+        const int base = 2 * mtp_depth * s.slot;
+        seg.accepted_journal = s.accepted_journal;
+        seg.accepted_drafts = s.accepted_drafts;
+        b.replay_drafts |= s.accepted_drafts > 0;
+        if (seg.length > 1)
+            seg.draft = base + (s.accepted_journal == base ? mtp_depth : 0);
+        if (seg.position != s.position) {
+            seg.position = s.position;
+            for (int j = 0; j < seg.length; ++j) {
+                int row = seg.first + j;
+                b.rows[row].pos = s.position + j;
+                b.samples[row] = output_sample(s.request, row, s.generated.size() + j);
+            }
+        }
+        ++s.position;
+    }
+    deferred_prefill_steps = 0;
+    return true;
+}
+
 ScheduledBatch Scheduler::next_batch() {
+    if (plan) {
+        if (commit_plan()) {
+            ++plans_used;
+            auto step = std::move(*plan);
+            plan.reset();
+            return step;
+        }
+        plan.reset();
+    }
     resume_waiting();
     for (;;) {
         auto step = build_batch();
@@ -523,34 +605,36 @@ ScheduledBatch Scheduler::next_batch() {
     }
 }
 
-ScheduledBatch Scheduler::build_batch() {
+ScheduledBatch Scheduler::build_batch(bool preview) {
     ScheduledBatch step;
     auto& b = step.batch;
     for (bool decode : {true, false}) {
         // A partially filled mixed batch rereads the model weights. While decode can
         // make progress, wait for more prompt rows, bounded by two scheduling steps.
-        if (!decode && defer_prefill(b.decode_rows))
+        if (!preview && !decode && defer_prefill(b.decode_rows))
             break;
         for (auto it = active.begin(); it != active.end(); ++it) {
             if (int(b.rows.size()) == max_rows)
                 break;
 
             const int end = it->prefill_end();
-            if (decode != (!it->generated.empty() && it->position >= end))
+            if (decode != ((preview || !it->generated.empty()) && it->position >= end))
                 continue;
 
             const auto& r = it->request;
             int first = b.rows.size();
             int prompt = r.prompt.size();
-            int n = decode ? std::min({1 + int(it->drafts.size()), max_rows - first,
-                                       r.limit - int(it->generated.size())})
+            const int generated = int(it->generated.size()) + int(preview && decode);
+            const int drafts = preview ? mtp_depth : int(it->drafts.size());
+            int n = decode ? std::min({1 + drafts, max_rows - first, r.limit - generated})
                            : std::min(max_rows - first, end - it->position);
             // A chunk stops where a GDN state is saved. KV blocks it crosses are cached after it.
             const bool caching = it->generated.empty() && engine.prefix_cache && !decode;
             if (caching)
                 if (const int checkpoint = next_checkpoint(*it))
                     n = std::min(n, checkpoint - it->position);
-            n = map_rows(*it, it->position, n);
+            if (!preview)
+                n = map_rows(*it, it->position, n);
             if (!n)
                 continue;
             if (caching)
@@ -565,24 +649,30 @@ ScheduledBatch Scheduler::build_batch() {
             b.replay_drafts |= it->accepted_drafts > 0;
             b.segments.push_back({first, n, it->slot, it->position, journal, it->accepted_journal,
                                   it->accepted_drafts});
-            if (mtp_depth)
+            if (mtp_depth || preview)
                 step.owners.push_back(it);
             if (decode) {
-                int anchor = it->input_at(it->position);
+                const bool device = preview || it->device_anchor;
+                int anchor = device ? ~0 : it->input_at(it->position);
                 for (int j = 0; j < n; ++j) {
-                    b.rows.push_back({j ? it->drafts[j - 1] : anchor, it->slot, it->position + j});
-                    b.samples.push_back(output_sample(r, first + j, it->generated.size() + j));
+                    int token = device ? ~j : (j ? it->drafts[j - 1] : anchor);
+                    b.rows.push_back({token, it->slot, it->position + j});
+                    b.samples.push_back(output_sample(r, first + j, generated + j));
                     step.sampled.push_back(it);
                 }
                 b.decode_rows += n;
                 b.draft_rows += n - 1;
-                ++it->position;
+                if (!preview)
+                    ++it->position;
             } else {
-                recomputed_tokens += std::clamp(it->replay_until - it->position, 0, n);
+                if (!preview)
+                    recomputed_tokens += std::clamp(it->replay_until - it->position, 0, n);
                 for (int j = 0; j < n; ++j)
                     b.rows.push_back({it->input_at(it->position + j), it->slot, it->position + j});
-                it->position += n;
-                if (it->generated.empty() && it->position == prompt) {
+                int after = it->position + n;
+                if (!preview)
+                    it->position = after;
+                if (it->generated.empty() && after == prompt) {
                     b.samples.push_back(output_sample(r, first + n - 1, 0));
                     step.sampled.push_back(it);
                 }
@@ -597,6 +687,9 @@ void Scheduler::finish_step(ScheduledBatch& step, std::vector<int>& tokens,
                             std::vector<float>* logits, const Config& c, bool ignore_eos,
                             MtpStepTiming* timing) {
     finish_mtp(step, tokens, logits, c, ignore_eos, timing);
+    if (pipeline)
+        for (auto it : step.sampled)
+            it->device_anchor = true;
     const auto prefix_start = std::chrono::steady_clock::now();
     const int block = engine.prefix_block_tokens;
     for (auto [it, start] : step.prefills) {
@@ -662,7 +755,7 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
             eos = !ignore_eos && std::find(c.eos.begin(), c.eos.end(), token) != c.eos.end();
             if (j + 1 < count) {
                 ++eligible[j];
-                if (token != it->drafts[j])
+                if (pipeline ? !step.matches.at(sample + j) : token != it->drafts[j])
                     break;
                 ++accepted[j];
             }
@@ -689,10 +782,13 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
             int confirmed = decode ? emitted : s.length;
             for (int j = 0; j < confirmed; ++j) {
                 int pos = s.position + j;
-                int shifted = decode ? tokens[sample + j]
-                                     : (pos + 1 < int(r.prompt.size() + it->generated.size())
-                                            ? it->input_at(pos + 1)
-                                            : tokens[sample]);
+                int shifted;
+                if (!decode && pos + 1 < int(r.prompt.size() + it->generated.size()))
+                    shifted = it->input_at(pos + 1);
+                else {
+                    const int index = sample + (decode ? j : 0);
+                    shifted = pipeline ? ~index : tokens[index];
+                }
                 rows.push_back({shifted, s.slot, pos});
                 source.push_back(s.first + j);
             }
@@ -723,7 +819,7 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
                 "draft[4]", "draft[5]", "draft[6]", "draft[7]"};
             QWEN_NVTX_SCOPE(d < max_mtp_depth ? names[d] : "draft[n]");
 #endif
-            ids = engine.draft(rows, source, selections, d == 0);
+            ids = engine.draft(rows, source, selections, d == 0, pipeline ? d : -1);
         }
         const auto draft_end = Clock::now();
         const GraphStats g1 = engine.graph_stats();
@@ -750,13 +846,14 @@ void Scheduler::finish_mtp(ScheduledBatch& step, std::vector<int>& tokens,
         std::vector<int> indices;
         std::vector<Sample> pick;
         std::vector<DraftRequest> continuing;
-        for (size_t i = 0; i < ids.size(); ++i) {
+        for (size_t i = 0; i < next.size(); ++i) {
             auto entry = next[i];
-            entry.it->drafts.push_back(ids[i]);
+            int token = pipeline ? ~(d + 1) : ids.at(i);
+            entry.it->drafts.push_back(token);
             if (d + 1 == entry.depth)
                 continue;
             int last = selections[i].row;
-            more.push_back({ids[i], entry.it->slot, rows[last].pos + 1});
+            more.push_back({token, entry.it->slot, rows[last].pos + 1});
             indices.push_back(last);
             pick.push_back(
                 output_sample(entry.it->request, int(more.size()) - 1, entry.output_index + d + 1));

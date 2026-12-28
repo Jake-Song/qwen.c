@@ -47,6 +47,8 @@ static Options options(int argc, char** argv) {
             o.model = value();
         else if (flag == "--serve")
             o.serve = true;
+        else if (flag == "--sync-steps")
+            o.sync_steps = true;
         else if (flag == "--longest-output-first")
             o.longest_output_first = true;
         else if (flag == "--max-waiting")
@@ -118,7 +120,7 @@ static Options options(int argc, char** argv) {
             std::cout
                 << "qwen35 --model DIR [--input requests.jsonl] [--max-seqs N] [--max-batch-tokens N]\n"
                    "       [--max-context N] [--temperature T] [--seed N] [--ignore-eos] [--memory-fraction F]\n"
-                   "       [--serve [--max-waiting N]] [--prefill-batch-min N] [--prefix-cache] [--kv-blocks N]\n"
+                   "       [--serve [--sync-steps] [--max-waiting N]] [--prefill-batch-min N] [--prefix-cache] [--kv-blocks N]\n"
                    "       --prefix-cache reuses prompt prefixes; cached KV blocks and GDN states fill the memory\n"
                    "       left after the request slots and share one LRU queue (default off).\n"
                    "       [--prefix-retention sparse|all] keeps GDN states at the boundaries a later request\n"
@@ -159,6 +161,9 @@ static Options options(int argc, char** argv) {
     if (o.serve && (o.inspect || !o.input.empty() || !o.metrics.empty() || !o.dump.empty() ||
                     o.warmup || o.repeat != 1))
         throw std::runtime_error("--serve reads stdin and does not support offline diagnostics");
+
+    if (o.sync_steps && !o.serve)
+        throw std::runtime_error("--sync-steps requires --serve");
 
     if (o.serve && o.longest_output_first)
         throw std::runtime_error("--longest-output-first requires an offline batch");

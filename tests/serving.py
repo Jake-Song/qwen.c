@@ -206,6 +206,57 @@ async def check_native(command):
             await proc.wait()
 
 
+async def check_pipeline(command):
+    from prefix_cache import worker
+
+    async def replay(depth, sync):
+        flags = ["--max-seqs", "4", "--max-batch-tokens", "13", "--mtp-k", str(depth)]
+        if sync:
+            flags.append("--sync-steps")
+        async with worker(command + flags, False) as client:
+            jobs = [
+                ("decode", [6], 29, 0.0),
+                ("eos", [1], 8, 0.0),
+                ("chunked", [6] * 37, 21, 0.0),
+                ("seeded", [3] * 6, 21, 0.7),
+            ]
+            await client.send([
+                dict(op="submit", id=key, input_ids=prompt, max_new_tokens=limit,
+                     temperature=temp, seed=937)
+                for key, prompt, limit, temp in jobs
+            ])
+            events = []
+            done = 0
+            while done < len(jobs):
+                event = await client.read()
+                assert event["type"] != "error", event
+                events.append(event)
+                done += event["type"] == "finish"
+            # Reuse slots after early EOS. All anchors must come from the new prompts.
+            again = await client.generate([("reuse", [6, 6], 18)])
+            stats = await client.stats()
+            pipe = stats["pipeline"]
+            assert pipe["enabled"] == (not sync)
+            if sync:
+                assert pipe["plans_built"] == pipe["plans_used"] == 0
+            else:
+                assert 0 < pipe["plans_used"] <= pipe["plans_built"]
+            assert stats["steps"]["mixed"] > 0
+            mtp = stats["mtp"]
+            if depth:
+                assert 0 < sum(mtp["accepted_by_depth"]) < sum(mtp["eligible_by_depth"])
+            return (
+                events, again, stats["steps"], stats["rows"], stats["output_tokens"],
+                mtp["proposed_by_depth"], mtp["eligible_by_depth"], mtp["accepted_by_depth"],
+            )
+
+    for depth in (0, 1, 3, 8):
+        reference = await replay(depth, True)
+        actual = await replay(depth, False)
+        assert actual == reference, f"pipeline diverged at MTP depth {depth}"
+    print("Pipelined and synchronous results match for K=0,1,3,8")
+
+
 def check_input_burst(command):
     # Wrap the ring repeatedly while a decode is active, then drain a final unterminated line.
     start = b'{"op":"submit","id":"run","input_ids":[6],"max_new_tokens":5}\n'
@@ -558,7 +609,7 @@ async def check_stream_preemption(command):
             assert stats["prefix_cache"]["cached_tokens"] == 2 * shared
 
 
-def check_parity(binary, model):
+def check_parity(binary, model, depth=0):
     """Compare streamed IDs with CLI generation on identical greedy single-request steps."""
     command = [
         binary,
@@ -569,9 +620,14 @@ def check_parity(binary, model):
         "--max-context",
         "64",
         "--max-batch-tokens",
-        "4",
+        str(max(4, depth + 1)),
+        "--mtp-k",
+        str(depth),
     ]
-    job = {"id": "parity", "input_ids": [6, 1, 2, 3, 4, 2, 1], "max_new_tokens": 8}
+    if depth:
+        command.append("--ignore-eos")
+    job = {"id": "parity", "input_ids": [6, 1, 2, 3, 4, 2, 1],
+           "max_new_tokens": 32 if depth else 8}
 
     def run(args, payload):
         process = subprocess.run(
@@ -581,6 +637,9 @@ def check_parity(binary, model):
 
     (expected,) = run(command, job)
     events = run([*command, "--serve"], {**job, "op": "submit"})
+    if depth:
+        baseline = run([*command, "--serve", "--sync-steps"], {**job, "op": "submit"})
+        assert baseline == events
     assert events[0]["type"] == "ready" and events[1]["type"] == "accepted"
     assert [e["token"] for e in events[2:-1]] == expected["output_ids"]
     assert events[-1] == {"type": "finish", "id": job["id"], "reason": expected["finish_reason"]}
@@ -699,6 +758,8 @@ async def check_http(command):
             'qwen_worker_steps_total{kind="prefill"}',
             'qwen_worker_engine_seconds_total{kind="decode"}',
             'qwen_worker_host_seconds_total{phase="output"}',
+            'qwen_worker_batch_plans_total{phase="built"}',
+            'qwen_worker_batch_plans_total{phase="used"}',
             "process_cpu_seconds_total",
             "qwen_api_event_loop_lag_seconds_count",
         ):
@@ -784,7 +845,13 @@ def main():
     parser.add_argument(
         "--binary", default=str(ROOT / "qwen35"), help="CUDA executable for --gpu-model"
     )
+    parser.add_argument(
+        "--gpu-mtp-k", type=int, default=0, choices=range(9),
+        help="compare pipelined and synchronous MTP with an MTP-capable --gpu-model",
+    )
     args = parser.parse_args()
+    if args.gpu_mtp_k and not args.gpu_model:
+        parser.error("--gpu-mtp-k requires --gpu-model")
     with tempfile.TemporaryDirectory() as tmp:
         allocation_test = Path(tmp) / "kv-allocation"
         build_test_binary(allocation_test, ["src/scheduler.cpp", "tests/kv_allocation.cpp"])
@@ -796,6 +863,7 @@ def main():
         asyncio.run(check_stream_preemption(command))
         asyncio.run(check_native(command + ["--mtp-k", "3"]))
         asyncio.run(check_native(command))
+        asyncio.run(check_pipeline(command))
         check_input_burst(command)
         for saturate in (False, True):
             asyncio.run(asyncio.wait_for(check_input_shutdown(command, saturate), timeout=10))
@@ -804,6 +872,7 @@ def main():
         for engine_failure in (False, True):
             check_output_shutdown(command, engine_failure)
         check_parity(command[0], "fixture")
+        check_parity(command[0], "fixture", 3)
         from prefix_cache import check_logits
         from prefix_cache import command as prefix_command
         from prefix_cache import verify
@@ -827,7 +896,7 @@ def main():
             asyncio.run(check_http_cache(command))
             print("HTTP serving checks passed")
     if args.gpu_model:
-        check_parity(args.binary, args.gpu_model)
+        check_parity(args.binary, args.gpu_model, args.gpu_mtp_k)
         print("CUDA CLI and worker token IDs match")
 
 

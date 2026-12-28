@@ -62,9 +62,16 @@ class WorkerCollector:
             "kind",
             stats["steps"],
         )
+        if pipeline := stats.get("pipeline"):
+            yield counter(
+                "qwen_worker_batch_plans",
+                "Next batches prepared during target execution and committed later.",
+                "phase",
+                {"built": pipeline["plans_built"], "used": pipeline["plans_used"]},
+            )
         yield counter(
             "qwen_worker_engine_seconds",
-            "Host wall time inside the engine step and MTP drafts, by batch kind.",
+            "Wall time for target execution, overlapped planning and MTP submission.",
             "kind",
             stats["engine_seconds"],
         )

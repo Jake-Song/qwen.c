@@ -1,5 +1,7 @@
 // Link in place of engine.cu and checkpoint.cpp to exercise the real CLI and scheduler on CPU.
 #include "engine.hpp"
+#include "token_pipeline.cuh"
+#include <future>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -23,7 +25,10 @@ Checkpoint::Checkpoint(const std::filesystem::path&, bool) : c{} {
 }
 
 struct Engine::Impl {
-    int max_rows, context;
+    int max_rows, context, stride;
+    std::vector<int> cache, target;
+    std::vector<VerifiedToken> results;
+    std::future<void> pending;
     std::vector<int> positions, journals, tentative;
     std::vector<std::vector<int>> mapped_pages;
     std::vector<uint64_t> state, kv;
@@ -51,6 +56,8 @@ Engine::Engine(const Checkpoint& model, int max_seqs, int max_rows, int context,
         throw std::runtime_error("--kv-blocks cannot hold one request");
     pages = blocks * pages_per_block();
     impl->max_rows = max_rows;
+    impl->stride = mtp_depth + 1;
+    impl->cache.assign(size_t(slots) * impl->stride, -1);
     impl->context = context;
     if (!has_attention)
         impl->row_states.resize(size_t(slots) * context);
@@ -64,7 +71,10 @@ Engine::Engine(const Checkpoint& model, int max_seqs, int max_rows, int context,
     impl->tentative.resize(slots);
 }
 
-Engine::~Engine() = default;
+Engine::~Engine() {
+    if (impl->pending.valid())
+        impl->pending.wait();
+}
 
 void Engine::map_blocks(int slot, const std::vector<int>& blocks, size_t first) {
     auto& mapped = impl->mapped_pages.at(slot);
@@ -171,8 +181,36 @@ std::vector<int> Engine::step(const Batch& batch, std::vector<float>* logits,
     return output;
 }
 
-std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<int>&,
-                               const std::vector<Sample>& samples, bool from_target) {
+void Engine::launch(const Batch& batch) {
+    // Run the same slot-routing helpers as the CUDA kernels against the CPU fixture.
+    impl->pending = std::async(std::launch::async, [this, b = Batch(batch)]() mutable {
+        auto& e = *impl;
+        for (auto& row : b.rows)
+            token_pipeline::resolve(row, e.cache.data(), e.stride, nullptr);
+        e.target = step(b, nullptr);
+        e.results.resize(e.target.size());
+        for (int i = 0; i < int(e.target.size()); ++i)
+            token_pipeline::verify(i, e.target.size(), b.rows.data(), b.samples.data(),
+                                   e.target.data(), e.cache.data(), e.stride, e.results.data());
+    });
+}
+
+std::vector<int> Engine::collect(std::vector<uint8_t>& matches) {
+    impl->pending.get();
+    matches.clear();
+    for (auto result : impl->results)
+        matches.push_back(result.matched);
+    return impl->target;
+}
+
+std::vector<int> Engine::draft(const std::vector<Row>& input, const std::vector<int>&,
+                               const std::vector<Sample>& samples, bool from_target,
+                               int device_depth) {
+    auto rows = input;
+    if (device_depth >= 0)
+        for (auto& row : rows)
+            token_pipeline::resolve(row, impl->cache.data(), impl->stride,
+                                    from_target ? impl->target.data() : nullptr);
     for (const auto& r : rows) {
         const auto at = impl->offset(r.slot, r.pos);
         if (from_target && r.pos &&
@@ -185,6 +223,12 @@ std::vector<int> Engine::draft(const std::vector<Row>& rows, const std::vector<i
         const auto& r = rows.at(pick.row);
         int correct = r.token == 6 ? 6 : r.token + 1;
         result.push_back((r.pos + r.slot) % 5 == 0 ? 1 : correct);
+    }
+    if (device_depth >= 0) {
+        for (int i = 0; i < int(samples.size()); ++i)
+            token_pipeline::save(i, rows.data(), samples.data(), result.data(),
+                                 impl->cache.data(), impl->stride, device_depth);
+        return {};
     }
     return result;
 }
