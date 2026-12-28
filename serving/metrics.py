@@ -71,7 +71,7 @@ class WorkerCollector:
         yield counter(
             "qwen_worker_host_seconds",
             "Busy serving-loop time outside the engine: batch choice and admission, token "
-            "event writes including a full pipe, and command handling.",
+            "event handoff including a full output queue, and command handling.",
             "phase",
             stats["host_seconds"],
         )

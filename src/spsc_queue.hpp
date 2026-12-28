@@ -48,6 +48,8 @@ class SpscQueue {
 
 public:
     bool push(T&& item) {
+        if (stopped.load())
+            return false;
         space.take(true);
         if (stopped.load())
             return false;
@@ -58,7 +60,7 @@ public:
     }
 
     std::optional<T> pop(bool wait) {
-        if (!ready.take(wait))
+        if (stopped.load() || !ready.take(wait) || stopped.load())
             return std::nullopt;
         auto item = std::move(slots[read]);
         read = (read + 1) % Capacity;
@@ -66,9 +68,13 @@ public:
         return item;
     }
 
-    // Consumer shutdown only. Wake a producer blocked on a full ring before joining it.
-    void stop_producer() {
-        stopped.store(true);
-        space.post();
+    bool cancelled() const { return stopped.load(); }
+
+    // Exceptional shutdown from either side. Wake a waiter without publishing a fake slot.
+    void cancel() {
+        if (!stopped.exchange(true)) {
+            space.post();
+            ready.post();
+        }
     }
 };

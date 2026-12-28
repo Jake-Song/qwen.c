@@ -53,10 +53,10 @@ HTTP 프런트엔드       ──▶   Layer 1. HTTP / ASGI / SSE 스트리밍
 ### Layer 3. API ↔ 워커 IPC 및 직렬화 프로토콜
 - **관련 코드**: [`serving/worker.py`](../serving/worker.py), [`src/serving.cpp`](../src/serving.cpp)
 - **비교 포인트**:
-  - `qwen.c`: Python API ↔ C++ `qwen35 --serve` 간 **stdin/stdout 파이프 + JSONL**(`nlohmann::json` 파싱/직렬화, `std::cout << ...`)
+  - `qwen.c`: Python API ↔ C++ `qwen35 --serve` 간 **stdin/stdout 파이프 + JSONL**(`nlohmann::json` 파싱, 출력 스레드에서 묶음 단위 `write()`)
   - `vLLM`: ZMQ + 바이너리 직렬화(msgpack 등) 기반 IPC
   - 입력 스레드가 JSONL 파싱과 `input_ids` 검증을 마친 뒤 [SPSC 큐](../src/spsc_queue.hpp)로 명령을 전달합니다. 전송부터 접수까지의 지연은 `submit` 전송 시각과 `accepted` 수신 시각으로 측정합니다.
-  - `qwen_worker_host_seconds{phase="input"}`은 메인 스레드가 명령을 꺼내 적용하는 시간만 집계합니다. `phase="output"`에는 토큰 출력 파이프가 가득 차서 기다리는 시간도 들어갑니다.
+  - `qwen_worker_host_seconds{phase="input"}`은 메인 스레드가 명령을 꺼내 적용하는 시간만 집계합니다. `phase="output"`은 메인 스레드에서 스텝 결과를 처리하고 출력 큐로 넘기는 시간입니다. 출력 큐가 가득 차서 기다리는 시간은 포함하고, 출력 스레드의 직렬화·전송 시간은 제외합니다.
 - **주요 영향 지표**: 긴 프롬프트 **TTFT**, 고처리량 시 스텝 간 호스트 지연
 
 ### Layer 4. 엔진 오케스트레이션 · CPU-GPU 파이프라이닝

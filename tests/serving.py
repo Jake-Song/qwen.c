@@ -4,8 +4,10 @@ import argparse
 import asyncio
 import json
 import os
+import select
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -268,6 +270,87 @@ async def check_input_shutdown(command, saturate):
                 proc.kill()
                 await proc.wait()
             proc.stdin.close()
+    finally:
+        os.close(gate)
+        os.close(release)
+
+
+def check_output_pressure(command, disconnect):
+    # A 4 KiB pipe cannot hold even the first response batch. Pause the receiver
+    # across multiple ring wraps, then read every event or disconnect it entirely.
+    ident = '한글"\\\n' + "x" * 9000
+    request = dict(op="submit", id=ident, input_ids=[6], max_new_tokens=2, report_queue_time=True)
+    queries = [dict(op="stats", id=str(i)) for i in range(512)]
+    with tempfile.TemporaryFile() as source:
+        for item in [request, *queries]:
+            source.write(json.dumps(item).encode() + b"\n")
+        source.seek(0)
+        with subprocess.Popen(
+            command, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            pipesize=4096, bufsize=0,
+        ) as proc:
+            try:
+                assert json.loads(proc.stdout.readline())["type"] == "ready"
+                assert select.select([proc.stdout], [], [], 5)[0]
+                time.sleep(0.1)
+                assert proc.poll() is None
+                if disconnect:
+                    proc.stdout.close()
+                    assert proc.wait(timeout=5) == 1
+                    assert b"write stdout" in proc.stderr.read()
+                    return
+                raw, stderr = proc.communicate(timeout=10)
+                assert proc.returncode == 0, stderr
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    events = [json.loads(line) for line in raw.splitlines()]
+    assert [e["type"] for e in events if e["id"] == ident] == [
+        "accepted", "admitted", "token", "token", "finish"
+    ]
+    seen = tokens = 0
+    for event in events:
+        if event["type"] == "token":
+            tokens += 1
+        elif event["type"] == "stats":
+            assert event["id"] == str(seen) and event["output_tokens"] == tokens
+            seen += 1
+    assert seen == len(queries) and tokens == 2
+
+
+def check_output_shutdown(command, engine_failure):
+    # Neither an idle input consumer nor a blocked stdout writer may prevent shutdown.
+    gate, release = os.pipe()
+    try:
+        with subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            pipesize=4096,
+            pass_fds=(gate,),
+            env=dict(os.environ, QWEN_TEST_FAIL_STEP_FD=str(gate)),
+        ) as proc:
+            try:
+                assert json.loads(proc.stdout.readline())["type"] == "ready"
+                if engine_failure:
+                    # The engine must reach step() while the accepted event is still blocked.
+                    event = dict(op="submit", id="x" * 9000, input_ids=[6], max_new_tokens=2)
+                    proc.stdin.write(json.dumps(event).encode() + b"\n")
+                    proc.stdin.flush()
+                    assert select.select([proc.stdout], [], [], 5)[0]
+                    os.write(release, b"x")
+                    expected = b"test step failure"
+                else:
+                    proc.stdout.close()
+                    proc.stdin.write(b'{"op":"stats","id":"idle"}\n')
+                    proc.stdin.flush()
+                    expected = b"write stdout"
+                assert proc.wait(timeout=5) == 1
+                assert expected in proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
     finally:
         os.close(gate)
         os.close(release)
@@ -716,6 +799,10 @@ def main():
         check_input_burst(command)
         for saturate in (False, True):
             asyncio.run(asyncio.wait_for(check_input_shutdown(command, saturate), timeout=10))
+        for disconnect in (False, True):
+            check_output_pressure(command, disconnect)
+        for engine_failure in (False, True):
+            check_output_shutdown(command, engine_failure)
         check_parity(command[0], "fixture")
         from prefix_cache import check_logits
         from prefix_cache import command as prefix_command

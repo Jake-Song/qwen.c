@@ -1,4 +1,5 @@
 #include "scheduler.hpp"
+#include "serving_output.hpp"
 #include "spsc_queue.hpp"
 #include <algorithm>
 #include <array>
@@ -6,25 +7,13 @@
 #include <chrono>
 #include <deque>
 #include <exception>
-#include <iostream>
 #include <poll.h>
-#include <sys/eventfd.h>
 #include <system_error>
 #include <thread>
 #include <variant>
 #include <unistd.h>
 
 namespace {
-void emit(const json& event) {
-    std::cout << event.dump(-1, ' ', false, json::error_handler_t::replace) << '\n';
-}
-void error(const json& id, const char* code, const std::string& message) {
-    emit({{"type", "error"}, {"id", id}, {"code", code}, {"message", message}});
-}
-void finish(const json& id, const char* reason) {
-    emit({{"type", "finish"}, {"id", id}, {"reason", reason}});
-}
-
 using Clock = std::chrono::steady_clock;
 double seconds(Clock::time_point start, Clock::time_point end) {
     return std::chrono::duration<double>(end - start).count();
@@ -37,8 +26,8 @@ struct Counters {
     std::array<long long, kinds.size()> steps{};
     std::array<double, kinds.size()> engine_seconds{};
     long long decode_rows = 0, draft_rows = 0, prefill_rows = 0, output_tokens = 0;
-    // Choosing the batch and admitting waiting requests; writing token events to the API,
-    // including time blocked on a full pipe; applying parsed commands on this thread.
+    // Choosing the batch and admitting waiting requests; publishing token events, including
+    // time blocked on a full output queue; applying parsed commands on this thread.
     double schedule_seconds = 0, output_seconds = 0, input_seconds = 0;
 };
 
@@ -89,6 +78,7 @@ class Worker {
         Clock::time_point queued_at;
         bool report_queue_time;
     };
+    serving::Output& output;
     Engine& engine;
     const Config& config;
     const Options& options;
@@ -144,26 +134,24 @@ class Worker {
             auto id = next.request.id;
             std::chrono::duration<double> elapsed = Clock::now() - next.queued_at;
             int cached = scheduler.admit(std::move(next.request));
-            if (next.report_queue_time) {
-                emit({{"type", "admitted"},
-                      {"id", id},
-                      {"cached_tokens", cached},
-                      {"queue_seconds", elapsed.count()}});
-            }
+            if (next.report_queue_time)
+                output.admitted(id, cached, elapsed.count());
             waiting.pop_front();
         }
     }
 
 public:
-    Worker(Engine& engine, const Config& config, const Options& options)
-        : engine(engine), config(config), options(options),
+    Worker(Engine& engine, const Config& config, const Options& options, serving::Output& output)
+        : output(output), engine(engine), config(config), options(options),
           scheduler(engine, options.rows, options.mtp_depth, options.prefill_batch_min,
                     options.all_boundaries) {}
     bool idle() const { return !scheduler.has_work(); }
     void add_input_time(double seconds) { counters.input_seconds += seconds; }
 
-    void apply(const Stats& cmd) { emit(stats(cmd.id)); }
-    void apply(const Invalid& cmd) { error(cmd.id, "invalid_request", cmd.message); }
+    void apply(const Stats& cmd) { output.snapshot(stats(cmd.id)); }
+    void apply(const Invalid& cmd) {
+        output.error(cmd.id, "invalid_request", cmd.message);
+    }
 
     void apply(const Cancel& cmd) {
         auto pending = std::find_if(waiting.begin(), waiting.end(),
@@ -172,7 +160,7 @@ public:
             waiting.erase(pending);
         else if (!scheduler.cancel(cmd.id))
             return; // Late disconnect after a finish.
-        finish(cmd.id, "cancelled");
+        output.finish(cmd.id, "cancelled");
         admit_waiting();
     }
 
@@ -181,23 +169,23 @@ public:
         if (scheduler.contains(r.id) ||
             std::any_of(waiting.begin(), waiting.end(),
                         [&](const Waiting& w) { return w.request.id == r.id; })) {
-            error(r.id, "invalid_request", "duplicate id");
+            output.error(r.id, "invalid_request", "duplicate id");
             return;
         }
         if (r.limit && !scheduler.fits(r)) {
-            error(r.id, "invalid_request", "request exceeds the entire KV pool");
+            output.error(r.id, "invalid_request", "request exceeds the entire KV pool");
             return;
         }
         if (r.limit && int(waiting.size()) + scheduler.suspended_count() >= options.max_waiting) {
-            error(r.id, "queue_full", "worker waiting queue is full");
+            output.error(r.id, "queue_full", "worker waiting queue is full");
             return;
         }
 
-        emit({{"type", "accepted"}, {"id", r.id}});
+        output.accepted(r.id);
         if (r.limit)
             waiting.push_back({std::move(r), Clock::now(), cmd.report_queue_time});
         else
-            finish(r.id, "length");
+            output.finish(r.id, "length");
         admit_waiting();
     }
 
@@ -224,9 +212,9 @@ public:
             auto it = step.sampled[i];
             it->generated.push_back(tokens[i]);
             const auto& id = it->request.id;
-            emit({{"type", "token"}, {"id", id}, {"token", tokens[i]}});
+            output.token(id, tokens[i]);
             if (const char* reason = it->finish_reason(config, options.ignore_eos)) {
-                finish(id, reason);
+                output.finish(id, reason);
                 scheduler.release(it);
             }
         }
@@ -235,9 +223,9 @@ public:
         auto flush_start = Clock::now();
 #ifdef QWEN_CPU_STREAM_PROBE
         // A trailing marker measures how long the receiver takes to drain this step.
-        emit({{"type", "step"}, {"t", seconds(Clock::time_point{}, flush_start)}});
+        output.snapshot({{"type", "step"}, {"t", seconds(Clock::time_point{}, flush_start)}});
 #endif
-        std::cout.flush();
+        output.flush();
         counters.output_seconds +=
             seconds(output_start, admit_start) + seconds(flush_start, Clock::now());
         counters.schedule_seconds += seconds(admit_start, flush_start);
@@ -252,17 +240,17 @@ class Input {
     SpscQueue<Commands, 16> queue;
     const Options& options;
     const Config& config;
-    int stop_fd;
-    std::thread reader;
+    serving::Wakeup stop;
     std::exception_ptr failure;
     Commands current;
     size_t next = 0;
+    std::thread reader;
 
     void read_commands() {
         const size_t line_limit = 16 * size_t(options.context) + 65536;
         std::string partial;
         bool discarding = false;
-        pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {stop_fd, POLLIN, 0}};
+        pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {stop.get(), POLLIN, 0}};
         for (;;) {
             if (poll(fds, 2, -1) < 0) {
                 if (errno == EINTR)
@@ -319,30 +307,23 @@ class Input {
 public:
     bool eof = false;
     Input(const Options& options, const Config& config)
-        : options(options), config(config), stop_fd(eventfd(0, EFD_CLOEXEC)) {
-        if (stop_fd < 0)
-            throw std::system_error(errno, std::generic_category(), "eventfd");
-        try {
-            reader = std::thread([this] {
-                try {
-                    read_commands();
-                } catch (...) {
-                    failure = std::current_exception();
-                    queue.push({});
-                }
-            });
-        } catch (...) {
-            close(stop_fd);
-            throw;
-        }
+        : options(options), config(config), reader([this] {
+              try {
+                  read_commands();
+              } catch (...) {
+                  failure = std::current_exception();
+                  queue.push({});
+              }
+          }) {}
+
+    void cancel() {
+        queue.cancel();
+        stop.signal();
     }
 
     ~Input() {
-        // A failed engine step must also interrupt a full queue or a silent stdin.
-        queue.stop_producer();
-        while (eventfd_write(stop_fd, 1) < 0 && errno == EINTR) {}
+        cancel();
         reader.join();
-        close(stop_fd);
     }
 
     void receive(Worker& worker) {
@@ -368,24 +349,26 @@ public:
 } // namespace
 
 void serve(Engine& engine, const Config& config, const Options& options) {
-    Worker worker(engine, config, options);
     Input input(options, config);
-    emit({{"type", "ready"},
-          {"slots", engine.slots},
-          {"pages", engine.pages},
-          {"prefix_block_tokens", engine.prefix_block_tokens},
-          {"max_context", options.context}});
-    std::cout.flush();
+    serving::Output output([&] { input.cancel(); });
+    Worker worker(engine, config, options, output);
+    output.snapshot({{"type", "ready"},
+                     {"slots", engine.slots},
+                     {"pages", engine.pages},
+                     {"prefix_block_tokens", engine.prefix_block_tokens},
+                     {"max_context", options.context}});
+    output.flush();
     while (!input.eof || !worker.idle()) {
         if (!input.eof) {
             const bool busy = !worker.idle();
             auto start = Clock::now();
             input.receive(worker);
-            std::cout.flush();
+            output.flush();
             if (busy)
                 worker.add_input_time(seconds(start, Clock::now()));
         }
         if (!worker.idle())
             worker.step();
     }
+    output.drain();
 }
